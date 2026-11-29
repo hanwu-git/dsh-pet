@@ -1,6 +1,6 @@
-{
+﻿{
   "name": "dsh-pet",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Adorable transparent black cat desktop typing & mouse companion for Windows and macOS",
   "type": "module",

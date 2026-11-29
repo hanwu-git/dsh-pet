@@ -4,6 +4,15 @@
 
 ## 功能
 
+### 气泡点击跳转（2.1.0 新增）
+
+- 状态气泡可点击：单击气泡 → 宠物在**自身进程内**把前台交给 DSH 主窗（`activate_dsh_window`，Windows 前台锁只允许当前持有前台的进程转交，点击时宠物正持有前台）→ 宠物把 sessionId 写入自身 loopback 服务（`POST /dsh/navigate`）→ 插件每秒轮询（`GET /dsh/pending-nav`，取走即清）→ 网页端 `take-navigation` → `openSession` 跳转。
+- 点击同时**消除气泡**（跳转即确认）。关闭后若 DSH 仍有任务在跑，恢复「任务执行中」气泡。
+- 气泡可见性通过 `set_agent_bubble_open` 同步给 Rust 命中检测：气泡可见时其顶部条带停止点击穿透（`over_agent_bubble`），隐藏后恢复——没有这一步，点击会穿透窗口落到桌面。
+- `lastSessionId` 保留策略：新事件带 sessionId 才更新（心跳的 working 不带有效 id，若无条件覆盖会抹掉 done/error/waiting 刚设置的会话 id）。
+- 完成/失败气泡时长 6.5s/8.5s → **20s**，让用户来得及注意到。
+- 点击路径曾用外部 PowerShell helper 激活 DSH——Windows 前台锁会静默拒绝无前台窗口的进程，已废弃（`activate-dsh.ps1` 仍保留用于 ask/waiting 路径的辅助呼起）。
+
 ### KuroCat 外挂形象（0.6.0 新增，0.6.1 互斥完善）
 
 - `settings.json` 新增 `petMode`（`collie` | `kurocat`）、`kurocat`（桥开关，默认开）、`kurocatPort`（默认 27420）、`kurocatAutostart`。
