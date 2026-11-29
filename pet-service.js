@@ -1,4 +1,4 @@
-﻿// Host side of the border-collie pet: a function-plugin (plain `apply(ctx)`), same shape as the
+// Host side of the border-collie pet: a function-plugin (plain `apply(ctx)`), same shape as the
 // prompt-polish plugin. NO bare imports of @deepseek-ai/* packages — a linked plugin's real file
 // location (D:\obj\dsh-pet) has no node_modules carrying host internals, so those imports fail at
 // activation (ERR_MODULE_NOT_FOUND). Instead we register ONE webServer route
@@ -563,6 +563,10 @@ export function apply(ctx) {
         .then((sessionId) => {
           if (!sessionId) return;
           pendingNavigation = { sessionId, t: Date.now() };
+          // The click happened on the pet, which floats above other windows: DSH may well be
+          // behind them, or minimized. Bring it forward *and* queue the session switch, so the
+          // user sees the conversation appear rather than a background tab change.
+          activateDshWindow();
           logLine("nav-from-pet", { sessionId });
         })
         .catch(() => { /* transient */ })

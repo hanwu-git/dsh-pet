@@ -1,4 +1,4 @@
-﻿// Client: page widget + pin toggle. The pin toggle now calls the Host HTTP route
+// Client: page widget + pin toggle. The pin toggle now calls the Host HTTP route
 // /border-collie-pet/rpc (fetch, same-origin, cookie-authenticated) instead of the
 // typert remote namespace — see pet-service.js for the host side.
 window.__ModuleLoader__.load({
@@ -874,8 +874,22 @@ window.__ModuleLoader__.load({
         inFlight = true;
         try {
           const r = await rpc('take-navigation');
-          if (r && r.sessionId && ctx.uiWorkspace && typeof ctx.uiWorkspace.openSession === 'function') {
-            try { ctx.uiWorkspace.openSession(r.sessionId); } catch (e) { /* session gone / no access */ }
+          if (!r || !r.sessionId) return;
+          const sid = String(r.sessionId);
+          const ws = ctx.uiWorkspace;
+          if (!ws || typeof ws.openSession !== 'function') {
+            // Surface the reason instead of silently doing nothing (this is what made the
+            // feature look broken: the id arrived, then the jump quietly no-op'd).
+            console.warn('[dsh-pet] cannot open session: uiWorkspace.openSession unavailable', {
+              sessionId: sid,
+              hasUiWorkspace: !!ws,
+            });
+            return;
+          }
+          try {
+            ws.openSession(sid);
+          } catch (e) {
+            console.warn('[dsh-pet] openSession threw', { sessionId: sid, error: String(e) });
           }
         } catch (e) { /* transient RPC failure; retry next tick */ }
         finally { inFlight = false; }

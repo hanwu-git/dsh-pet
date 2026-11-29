@@ -4151,13 +4151,11 @@ pub(crate) fn banner_hit_ry_limit(win_log_h: f64) -> f64 {
     (54.0 / win_log_h.max(1.0)).clamp(0.19, 0.55)
 }
 
-/// Height budget (device px) for the agent status pill, which is TALLER than the update
-/// banner because hovering it zooms it to roughly double size (a wrapped, 22px-font pill is
-/// ~70px). The hit region must cover the zoomed box: if it stops short, the lower half of the
-/// enlarged pill is click-through, so moving the pointer down leaves the hover area and the
-/// pill snaps back — an unusable flicker loop.
+/// dsh-pet: the pill is currently the same height class as the update banner (hover zoom was
+/// tried and reverted — growing the box mid-hover felt jarring in practice). Kept as a
+/// separate function so the two hit regions can diverge again without touching call sites.
 pub(crate) fn agent_bubble_hit_ry_limit(win_log_h: f64) -> f64 {
-    (96.0 / win_log_h.max(1.0)).clamp(0.19, 0.75)
+    banner_hit_ry_limit(win_log_h)
 }
 
 /// Shared Remote Desktop app detector for macOS (#40 parity with Windows RDP yield).
