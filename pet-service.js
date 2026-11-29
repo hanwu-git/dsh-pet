@@ -152,6 +152,8 @@ const STALE_RUNNING_MS = 45 * 60 * 1000;
 let pendingNavigation = null;
 // Guard so the pet's /dsh/pending-nav poll never stacks requests.
 let navPollInFlight = false;
+// Seen session/event types (diagnostics for the "ask never fired" mystery).
+const diagTypes = new Map();
 
 function writeState(patch) {
   try {
@@ -515,6 +517,12 @@ export function apply(ctx) {
     writeState({ fail: { id: agent && agent.id, message } });
   }, { global: true });
   ctx.on("session/event", (session, event) => {
+    // Diagnostic: record every event type once per kind so "ask never fired" can be
+    // distinguished from "ask fired but with a different type name". Ring-buffered.
+    diagTypes.set(String(event.type), (diagTypes.get(String(event.type)) ?? 0) + 1);
+    if (diagTypes.size <= 24) {
+      logLine("session-event", { type: String(event.type), total: diagTypes.size });
+    }
     const isAsk = (event.type === "tool/call" && event.data && event.data.name === "ask_user_question")
       || event.type === "approval/asked";
     if (bridgeOn && isAsk) {
