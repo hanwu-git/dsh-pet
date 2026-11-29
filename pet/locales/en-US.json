@@ -108,7 +108,7 @@
     "created_hint": "Created ✓",
     "desktop_shortcut": "Create Desktop Shortcut",
     "reset_pos": "Reset to Bottom-Right",
-    "check_update": "Check Update v{ver}",
+    "check_update": "Version v{ver}",
     "update_ready": "Update v{ver}",
     "checking_short": "Checking...",
     "quit": "Quit"
@@ -192,7 +192,7 @@
     "mac_diag": "Input & Permission Diagnostics",
     "mac_open_listen": "Open Input Monitoring Settings",
     "mac_open_ax": "Open Accessibility Settings",
-    "check_update": "Check for Updates (v{ver})",
+    "check_update": "Version (v{ver})",
     "interact_menu": "Companion",
     "system_menu": "Preferences",
     "quit": "Quit DSH Pet"

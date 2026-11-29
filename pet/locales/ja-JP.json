@@ -108,7 +108,7 @@
     "created_hint": "作成済 ✓",
     "desktop_shortcut": "デスクトップアイコン作成",
     "reset_pos": "右下に位置をリセット",
-    "check_update": "更新を確認 v{ver}",
+    "check_update": "バージョン v{ver}",
     "update_ready": "v{ver} に更新",
     "checking_short": "確認中...",
     "quit": "終了"
@@ -192,7 +192,7 @@
     "mac_diag": "入力監視と権限の診断を表示",
     "mac_open_listen": "「入力監視」設定を開く",
     "mac_open_ax": "「アクセシビリティ」設定を開く",
-    "check_update": "アップデートを確認 (v{ver})",
+    "check_update": "バージョン (v{ver})",
     "interact_menu": "反応・ガード",
     "system_menu": "環境設定",
     "quit": "DSH Pet を終了"

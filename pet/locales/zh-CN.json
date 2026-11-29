@@ -108,7 +108,7 @@
     "created_hint": "已创建 ✓",
     "desktop_shortcut": "创建桌面图标",
     "reset_pos": "重置位置到右下角",
-    "check_update": "检查更新 v{ver}",
+    "check_update": "版本 v{ver}",
     "update_ready": "升级 v{ver}",
     "checking_short": "检测中...",
     "quit": "退出"
@@ -192,7 +192,7 @@
     "mac_diag": "查看键盘监听与权限诊断",
     "mac_open_listen": "打开「输入监控」隐私设置",
     "mac_open_ax": "打开「辅助功能」隐私设置",
-    "check_update": "检查更新 (v{ver})",
+    "check_update": "版本 (v{ver})",
     "interact_menu": "陪伴与互动",
     "system_menu": "偏好与系统",
     "quit": "退出 DSH Pet"

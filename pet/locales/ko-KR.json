@@ -108,7 +108,7 @@
     "created_hint": "생성됨 ✓",
     "desktop_shortcut": "바탕화면 바로가기 만들기",
     "reset_pos": "우측 하단으로 위치 초기화",
-    "check_update": "업데이트 확인 v{ver}",
+    "check_update": "버전 v{ver}",
     "update_ready": "v{ver} 업데이트",
     "checking_short": "확인 중...",
     "quit": "종료"
@@ -192,7 +192,7 @@
     "mac_diag": "입력 감지 및 권한 진단 보기",
     "mac_open_listen": "「입력 모니터링」 개인정보 설정 열기",
     "mac_open_ax": "「손쉬운 사용」 개인정보 설정 열기",
-    "check_update": "업데이트 확인 (v{ver})",
+    "check_update": "버전 (v{ver})",
     "interact_menu": "동반 설정",
     "system_menu": "환경 설정",
     "quit": "DSH Pet 종료"
