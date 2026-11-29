@@ -92,9 +92,10 @@ export class AgentCompanionController {
     this.attachBubbleClick();
   }
 
-  /** Clicking the pill (not the ✕) asks DSH to jump back to the session the notice is about.
-   *  The pill is pointer-events:none overall, so this listener only receives clicks when the
-   *  window is already interactive; the ✕ stops propagation. */
+  /** Clicking the pill (not the ✕) asks DSH to jump back to the session the notice is about,
+   *  then dismisses the notice — the jump itself is the acknowledgement, so leaving the pill
+   *  on screen afterwards would just be stale. When the notice carries no session id (or the
+   *  shell has no navigation hook), fall back to a plain dismissal. */
   private attachBubbleClick(): void {
     const el = this.bubbleEl;
     if (!el) return;
@@ -103,8 +104,10 @@ export class AgentCompanionController {
     el.addEventListener('click', (e) => {
       // Ignore clicks on the close button (it stops propagation, but be defensive).
       if ((e.target as HTMLElement)?.dataset?.bubbleAction === 'close') return;
-      if (!this.lastSessionId || !this.onClickNavigate) return;
-      this.onClickNavigate(this.lastSessionId);
+      if (this.lastSessionId && this.onClickNavigate) {
+        this.onClickNavigate(this.lastSessionId);
+      }
+      this.onBubbleDismissed();
     });
   }
 
@@ -232,9 +235,12 @@ export class AgentCompanionController {
 
     const status = (ev.status || 'idle').toLowerCase() as AgentStatusKind;
     this.activeStatus = status;
-    // Remember which session this notice is about so a bubble click can jump to it. The
-    // host re-sends sessionId on status events; clear it when a notice explicitly has none.
-    this.lastSessionId = ev.sessionId ?? null;
+    // Remember which session this notice is about so a bubble click can jump to it.
+    // IMPORTANT: keep the PREVIOUS id when the new event carries none. agent/status events
+    // arrive with an agent id (not the session id the user cares about), and the 3s working
+    // heartbeat would otherwise wipe the session id that a done/error/waiting notice just
+    // set — making click-to-jump dead for every completion notice.
+    if (ev.sessionId) this.lastSessionId = ev.sessionId;
 
     // Track the running flag that drives the persistent bubble. `working` sets it;
     // `done`/`error`/`idle` clear it; `waiting`/`thinking` leave it untouched (the task is
