@@ -649,6 +649,11 @@ pub struct AppState {
     pub dragging: Arc<AtomicBool>,
     pub mcp_enabled: Arc<AtomicBool>,
     pub update_banner_open: Arc<AtomicBool>,
+    /// dsh-pet: the agent status bubble (task notices) is visible. The pill is the only
+    /// interactive part of the otherwise click-through window, so the hit-test must stop
+    /// ignoring cursor events over it — without this the bubble is rendered but every
+    /// click falls through to the desktop and click-to-jump can never fire.
+    pub agent_bubble_open: Arc<AtomicBool>,
     pub paused_guard: Arc<AtomicBool>,
     pub peek_edge: Arc<Mutex<String>>,
     pub peek_preview_edge: Arc<Mutex<String>>,
@@ -2379,6 +2384,11 @@ async fn wait_linux_drag_end(app: AppHandle) -> bool {
 #[tauri::command]
 fn set_update_banner_open(state: State<'_, AppState>, open: bool) {
     state.update_banner_open.store(open, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_agent_bubble_open(state: State<'_, AppState>, open: bool) {
+    state.agent_bubble_open.store(open, Ordering::Relaxed);
 }
 
 #[tauri::command]
@@ -4225,6 +4235,7 @@ fn start_hit_test_loop(
     menu_open: Arc<AtomicBool>,
     dragging: Arc<AtomicBool>,
     update_banner_open: Arc<AtomicBool>,
+    agent_bubble_open: Arc<AtomicBool>,
     paused_guard: Arc<AtomicBool>,
 ) {
     let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
@@ -4660,6 +4671,11 @@ fn start_hit_test_loop(
             }
 
             let over_banner = is_banner && inside && ry <= banner_hit_ry_limit(win_log_h);
+            // dsh-pet: the agent status pill occupies the same top strip as the update
+            // banner. Treat it as interactive so clicks reach the WebView (click-to-jump).
+            let is_agent_bubble = agent_bubble_open.load(Ordering::Relaxed);
+            let over_agent_bubble =
+                is_agent_bubble && inside && ry <= banner_hit_ry_limit(win_log_h);
             // The picker lives inside the pet window, unlike the separate side menu.
             let over_tail_picker =
                 inside && tail_picker_captures_cursor(picker_bounds, rx, ry, !is_win7_ulw);
@@ -4732,7 +4748,7 @@ fn start_hit_test_loop(
             #[cfg(not(windows))]
             let win_drag_armed = false;
 
-            let should_ignore = if is_drag || win_drag_armed || over_banner || over_tail_picker {
+            let should_ignore = if is_drag || win_drag_armed || over_banner || over_agent_bubble || over_tail_picker {
                 false
             } else if effective_locked {
                 true
@@ -5745,6 +5761,7 @@ pub fn run() {
     let dragging = Arc::new(AtomicBool::new(false));
     let mcp_enabled = Arc::new(AtomicBool::new(initial_settings.mcp_enabled));
     let update_banner_open = Arc::new(AtomicBool::new(false));
+    let agent_bubble_open = Arc::new(AtomicBool::new(false));
     let paused_guard = Arc::new(AtomicBool::new(false));
 
     let settings_for_setup = settings_arc.clone();
@@ -5752,6 +5769,7 @@ pub fn run() {
     let drag_for_setup = dragging.clone();
     let mcp_for_setup = mcp_enabled.clone();
     let banner_for_setup = update_banner_open.clone();
+    let bubble_for_setup = agent_bubble_open.clone();
     let paused_for_setup = paused_guard.clone();
 
     let run_result = tauri::Builder::default()
@@ -5766,6 +5784,7 @@ pub fn run() {
             dragging,
             mcp_enabled,
             update_banner_open,
+            agent_bubble_open,
             paused_guard,
             peek_edge: Arc::new(Mutex::new("none".to_string())),
             peek_preview_edge: Arc::new(Mutex::new("none".to_string())),
@@ -5880,6 +5899,7 @@ pub fn run() {
                 menu_for_setup,
                 drag_for_setup,
                 banner_for_setup,
+                bubble_for_setup,
                 paused_for_setup,
             );
             start_storage_watcher(handle.clone());
@@ -5996,6 +6016,7 @@ pub fn run() {
             start_pet_drag,
             wait_linux_drag_end,
             set_update_banner_open,
+            set_agent_bubble_open,
             is_win7_ulw_mode,
             win7_present_frame,
             win7_sync_overlay,

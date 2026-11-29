@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { catAudio } from './audio';
 
 export type AgentStatusKind = 'working' | 'thinking' | 'waiting' | 'done' | 'error' | 'idle';
@@ -106,6 +107,21 @@ export class AgentCompanionController {
       this.onClickNavigate(this.lastSessionId);
     });
   }
+
+  /** Tell the native shell whether the pill is on screen. The window is click-through by
+   *  default; the Rust hit-test only stops ignoring cursor events over the pill when this
+   *  flag is set — without it the bubble renders but every click falls through to the
+   *  desktop, so click-to-jump can never fire. */
+  private notifyBubbleOpen(open: boolean): void {
+    if (open === this.bubbleOpenNotified) return;
+    this.bubbleOpenNotified = open;
+    try {
+      void invoke('set_agent_bubble_open', { open }).catch(() => {});
+    } catch {
+      /* command unavailable (OBS/browser page) — cosmetic only */
+    }
+  }
+  private bubbleOpenNotified = false;
 
   /** Append a ✕ button inside the pill. The pill is pointer-events:none, so the button
    *  re-enables its own pointer events — click-through behaviour is unaffected elsewhere. */
@@ -474,11 +490,13 @@ export class AgentCompanionController {
     }
     textEl.textContent = `${icon} ${prefix}${text}`;
     el.classList.remove('hidden');
+    this.notifyBubbleOpen(true);
   }
 
   private hideBubble(): void {
     if (!this.bubbleEl) return;
     this.bubbleEl.classList.add('hidden');
+    this.notifyBubbleOpen(false);
   }
 
   private clearTtlTimer(): void {
