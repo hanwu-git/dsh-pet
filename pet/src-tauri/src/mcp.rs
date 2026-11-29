@@ -1270,17 +1270,21 @@ pub fn run_stdio_mcp() {
 
 /// Transport 2: Lightweight loopback-only Streamable HTTP MCP + Agent Hook endpoint
 /// (`http://127.0.0.1:<port>/mcp`, `/hook`, `/agent/event`, `/health`).
-pub fn start_http_mcp_server<F, G>(
+pub fn start_http_mcp_server<F, G, C>(
     port: u16,
     enabled: Arc<AtomicBool>,
     on_change: F,
     on_agent_event: G,
+    on_click: C,
 ) where
     F: Fn() + Send + Sync + 'static,
     G: Fn(AgentCompanionEvent) + Send + Sync + 'static,
+    C: Fn() + Send + Sync + 'static,
 {
     let on_change = Arc::new(on_change);
     let on_agent_event = Arc::new(on_agent_event);
+    // Fn + Sync, so the per-connection handler always has one: taking it is unnecessary.
+    let on_click = Arc::new(on_click);
     std::thread::spawn(move || {
         let addr = format!("127.0.0.1:{}", port);
         let Ok(listener) = TcpListener::bind(&addr) else {
@@ -1293,8 +1297,9 @@ pub fn start_http_mcp_server<F, G>(
             let flag = enabled.clone();
             let notify = on_change.clone();
             let agent_cb = on_agent_event.clone();
+            let click_cb = on_click.clone();
             std::thread::spawn(move || {
-                handle_http_conn(stream, &flag, &*notify, &*agent_cb);
+                handle_http_conn(stream, &flag, &*notify, &*agent_cb, &*click_cb);
             });
         }
     });
@@ -1379,6 +1384,7 @@ fn handle_http_conn(
     enabled: &AtomicBool,
     on_change: &dyn Fn(),
     on_agent_event: &dyn Fn(AgentCompanionEvent),
+    on_click: &dyn Fn(),
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -1467,8 +1473,11 @@ fn handle_http_conn(
     }
 
     if method == "POST" && path == "/dsh/navigate" {
-        // The pet's bubble was clicked: remember which session to open. The DSH plugin polls
-        // GET /dsh/pending-nav and forwards it to the web client (which calls openSession).
+        // The pet's bubble was clicked: remember which session to open AND surface this
+        // window to the user. The second part must happen IN-PROCESS: Windows' foreground
+        // lock only lets a process that currently owns the foreground hand it to someone
+        // else. The pet is exactly that process at click time (the click focused it), so the
+        // activation succeeds here but would be silently refused from an external helper.
         let buf = read_http_body(&mut reader, content_length, is_chunked, 8 * 1024).unwrap_or_default();
         let sid = serde_json::from_slice::<Value>(&buf)
             .ok()
@@ -1478,6 +1487,7 @@ fn handle_http_conn(
                 set_pending_nav(&sid);
             }
         }
+        on_click();
         write_http_response(&mut stream, "204 No Content", "text/plain", "");
         return;
     }

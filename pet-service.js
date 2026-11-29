@@ -563,10 +563,11 @@ export function apply(ctx) {
         .then((sessionId) => {
           if (!sessionId) return;
           pendingNavigation = { sessionId, t: Date.now() };
-          // The click happened on the pet, which floats above other windows: DSH may well be
-          // behind them, or minimized. Bring it forward *and* queue the session switch, so the
-          // user sees the conversation appear rather than a background tab change.
-          activateDshWindow();
+          // NOTE: the pet already brought DSH to the foreground itself, in-process, at the
+          // moment of the click (see activate_dsh_window in the Rust side). We deliberately
+          // do NOT try to do it from here: Windows' foreground lock refuses a hand-off from a
+          // process that does not currently own the foreground, so an external helper is
+          // silently ignored.
           logLine("nav-from-pet", { sessionId });
         })
         .catch(() => { /* transient */ })

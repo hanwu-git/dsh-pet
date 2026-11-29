@@ -2428,6 +2428,84 @@ pub fn open_url_in_browser_pub(url: &str) {
     }
 }
 
+/// Bring the DSH main window to the foreground, from INSIDE the pet process.
+///
+/// Windows' foreground lock only lets a process that currently owns the foreground hand it
+/// elsewhere. At bubble-click time this pet window owns it (the click focused us), so the
+/// call is permitted here — whereas the same call from a spawn()ed helper is silently
+/// refused, which is why the earlier external-helper approach never worked.
+pub fn activate_dsh_window(_app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+            GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+            SW_RESTORE, SW_SHOW,
+        };
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let out = &mut *(lparam as *mut Option<HWND>);
+            if IsWindowVisible(hwnd) != 0 {
+                let len = GetWindowTextLengthW(hwnd);
+                if len > 0 {
+                    let mut buf = vec![0u16; (len + 1) as usize];
+                    let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                    if copied > 0 {
+                        let title = String::from_utf16_lossy(&buf[..copied as usize]);
+                        if title.ends_with("DeepSeek Harness") {
+                            *out = Some(hwnd);
+                            return 0; // stop enumerating
+                        }
+                    }
+                }
+            }
+            1
+        }
+
+        unsafe {
+            let mut found: Option<HWND> = None;
+            let _ = EnumWindows(Some(enum_cb), &mut found as *mut Option<HWND> as LPARAM);
+            let Some(target) = found else { return };
+            if target.is_null() {
+                return;
+            }
+            if IsIconic(target) != 0 {
+                ShowWindow(target, SW_RESTORE);
+            }
+            ShowWindow(target, SW_SHOW);
+            BringWindowToTop(target);
+            if SetForegroundWindow(target) != 0 && GetForegroundWindow() == target {
+                return;
+            }
+            // Foreground lock fallback: share the current foreground thread's input queue
+            // with ours, which makes the system treat us as an allowed activator.
+            use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+            let fg = GetForegroundWindow();
+            if !fg.is_null() {
+                let mut pid = 0u32;
+                let fg_thread = GetWindowThreadProcessId(fg, &mut pid);
+                let my_thread = GetCurrentThreadId();
+                if fg_thread != 0 && fg_thread != my_thread {
+                    if AttachThreadInput(my_thread, fg_thread, 1) != 0 {
+                        let _ = SetForegroundWindow(target);
+                        let _ = BringWindowToTop(target);
+                        let _ = AttachThreadInput(my_thread, fg_thread, 0);
+                    }
+                }
+            }
+            // Silence the otherwise-unused import warning on non-Windows builds.
+            let _ = core::mem::size_of::<*const c_void>();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = _app;
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AdminStatus {
@@ -5917,6 +5995,11 @@ pub fn run() {
 
             let http_handle = handle.clone();
             let agent_handle = handle.clone();
+            // Click-to-jump needs the pet to hand the foreground to the DSH main window. That
+            // hand-off is only permitted from the process that currently OWNS the foreground —
+            // which at click time is this pet window — so it must run in-process here, not in
+            // a helper process (Windows' foreground lock silently refuses the latter).
+            let click_handle = handle.clone();
             // dsh-pet v2.0: s.mcp_port already carries the --dsh-port override (applied in
             // load_settings); 0 here means "unset", falling back to the upstream default.
             let mcp_port = if s.mcp_port == 0 { 27420 } else { s.mcp_port };
@@ -5932,6 +6015,7 @@ pub fn run() {
                         obs::broadcast_raw("agentEvent", &raw);
                     }
                 },
+                move || activate_dsh_window(&click_handle),
             );
 
             // Forward settings / cats / privacy broadcasts to OBS SSE clients (1ns no-op when OBS is off)
