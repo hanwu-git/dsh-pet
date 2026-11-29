@@ -1004,6 +1004,29 @@ html.win7-ulw-mode .floating-side-menu {
   animation: agentBubbleIn 0.18s ease-out;
   display: flex;
   align-items: center;
+  /* Hover zoom: grow the REAL layout (font + padding) instead of transform:scale().
+     A scale() would render past the fixed-size window edge and get clipped, and its
+     visual area does not match the hover box, which flickers. Growing the box keeps
+     the pill fully on-screen and the pointer target in sync with what you see. */
+  transition: font-size 0.14s ease-out, padding 0.14s ease-out, max-width 0.14s ease-out;
+  transform-origin: top center;
+}
+
+/* About 2x the resting size, wrapping instead of truncating so long notices stay readable. */
+.agent-bubble.agent-bubble--zoom,
+.agent-bubble:hover {
+  font-size: 22px;
+  padding: 8px 18px;
+  border-radius: 18px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+  max-width: calc(100vw - 12px);
+}
+
+.agent-bubble--zoom .agent-bubble-close,
+.agent-bubble:hover .agent-bubble-close {
+  font-size: 22px;
 }
 
 /* The ✕ close button is the only interactive part; the pill stays click-through. */

@@ -133,6 +133,7 @@ export class AgentCompanionController {
     btn.textContent = '×';
     btn.setAttribute('aria-label', '关闭提示');
     btn.dataset.bubbleAction = 'close';
+    btn.className = 'agent-bubble-close';
     btn.style.cssText = [
       'pointer-events:auto',
       'margin-left:6px',
@@ -144,6 +145,7 @@ export class AgentCompanionController {
       'line-height:1',
       'cursor:pointer',
       'opacity:0.75',
+      'transition:font-size 0.14s ease-out',
     ].join(';');
     btn.addEventListener('click', (e) => {
       e.stopPropagation();

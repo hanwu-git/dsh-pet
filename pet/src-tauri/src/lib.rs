@@ -4151,6 +4151,15 @@ pub(crate) fn banner_hit_ry_limit(win_log_h: f64) -> f64 {
     (54.0 / win_log_h.max(1.0)).clamp(0.19, 0.55)
 }
 
+/// Height budget (device px) for the agent status pill, which is TALLER than the update
+/// banner because hovering it zooms it to roughly double size (a wrapped, 22px-font pill is
+/// ~70px). The hit region must cover the zoomed box: if it stops short, the lower half of the
+/// enlarged pill is click-through, so moving the pointer down leaves the hover area and the
+/// pill snaps back — an unusable flicker loop.
+pub(crate) fn agent_bubble_hit_ry_limit(win_log_h: f64) -> f64 {
+    (96.0 / win_log_h.max(1.0)).clamp(0.19, 0.75)
+}
+
 /// Shared Remote Desktop app detector for macOS (#40 parity with Windows RDP yield).
 #[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
 pub(crate) fn macos_is_remote_desktop_app(bundle_id: &str, localized_name: &str) -> bool {
@@ -4675,7 +4684,7 @@ fn start_hit_test_loop(
             // banner. Treat it as interactive so clicks reach the WebView (click-to-jump).
             let is_agent_bubble = agent_bubble_open.load(Ordering::Relaxed);
             let over_agent_bubble =
-                is_agent_bubble && inside && ry <= banner_hit_ry_limit(win_log_h);
+                is_agent_bubble && inside && ry <= agent_bubble_hit_ry_limit(win_log_h);
             // The picker lives inside the pet window, unlike the separate side menu.
             let over_tail_picker =
                 inside && tail_picker_captures_cursor(picker_bounds, rx, ry, !is_win7_ulw);
