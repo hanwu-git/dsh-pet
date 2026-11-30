@@ -48,7 +48,7 @@ const DEFAULT_SETTINGS = {
   petBridge: true, petPort: 27420, petAutostart: false,
   // Per-event bubble behaviour: seconds on screen (0 = until dismissed) + pull DSH forward.
   notice: {
-    runningStart: { ttlMs: 45_000, foreground: false },
+    runningStart: { ttlMs: 0, foreground: false },
     runningEnd: { ttlMs: 180_000, foreground: false },
     fail: { ttlMs: 180_000, foreground: false },
     ask: { ttlMs: 180_000, foreground: true },
@@ -59,7 +59,7 @@ const VALID_PET_MODES = ["collie", "kurocat"];
 // The four notice kinds the settings page can customize.
 const VALID_NOTICE_KINDS = ["runningStart", "runningEnd", "fail", "ask"];
 const DEFAULT_NOTICE = {
-  runningStart: { ttlMs: 45_000, foreground: false },
+  runningStart: { ttlMs: 0, foreground: false },
   runningEnd: { ttlMs: 180_000, foreground: false },
   fail: { ttlMs: 180_000, foreground: false },
   ask: { ttlMs: 180_000, foreground: true },

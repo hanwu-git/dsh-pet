@@ -362,7 +362,7 @@ window.__ModuleLoader__.load({
         { key: 'fail', label: '❌ 执行失败', defaultText: '执行失败' },
         { key: 'ask', label: '⏳ 等你确认', defaultText: '等你确认' },
       ];
-      const NOTICE_DEFAULTS = { runningStart: 45, runningEnd: 180, fail: 180, ask: 180 };
+      const NOTICE_DEFAULTS = { runningStart: 0, runningEnd: 180, fail: 180, ask: 180 };
 
       const refreshKuroStatus = React.useCallback(() => {
         rpc('pet-status').then((r) => {

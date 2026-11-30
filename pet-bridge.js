@@ -142,9 +142,12 @@ export function bridgeEvent(kind, detail = {}) {
   return true;
 }
 
-/** Fallback TTLs (ms) when the settings page has not customized a kind. 0 = persistent. */
+/** Fallback TTLs (ms) when the settings page has not customized a kind. 0 = persistent.
+ *  runningStart is 0 BY DESIGN: the working bubble stays while a task runs — the host's
+ *  heartbeat re-asserts it, and runningEnd clears it. A TTL here would blank the bubble
+ *  mid-task (the old 45s default did exactly that on longer tasks). */
 const DEFAULT_NOTICE_TTL = {
-  runningStart: 45_000,
+  runningStart: 0,
   runningEnd: 180_000,
   fail: 180_000,
   ask: 180_000,
