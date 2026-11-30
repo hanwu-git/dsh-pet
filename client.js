@@ -352,6 +352,17 @@ window.__ModuleLoader__.load({
       const [kuroAutostart, setPetAutostart] = React.useState(false);
       const [kuroStatus, setKuroStatus] = React.useState(null); // {online, exeFound, port}
       const [kuroMsg, setKuroMsg] = React.useState(null);
+      // Per-event notice behaviour: seconds on screen (0 = until dismissed) and whether the
+      // DSH window should be pulled to the front when this notice appears.
+      const [notice, setNotice] = React.useState({});
+
+      const NOTICE_ROWS = [
+        { key: 'runningStart', label: '💻 执行中', defaultText: '任务执行中…' },
+        { key: 'runningEnd', label: '✅ 执行完成', defaultText: '执行完成' },
+        { key: 'fail', label: '❌ 执行失败', defaultText: '执行失败' },
+        { key: 'ask', label: '⏳ 等你确认', defaultText: '等你确认' },
+      ];
+      const NOTICE_DEFAULTS = { runningStart: 45, runningEnd: 180, fail: 180, ask: 180 };
 
       const refreshKuroStatus = React.useCallback(() => {
         rpc('pet-status').then((r) => {
@@ -371,6 +382,7 @@ window.__ModuleLoader__.load({
           setPetMode(r.petMode === 'kurocat' ? 'kurocat' : 'collie');
           setPetEnabled(r.petBridge !== false);
           setPetAutostart(!!r.petAutostart);
+          if (r.notice && typeof r.notice === 'object') setNotice(r.notice);
         }).catch(() => {});
         refreshKuroStatus();
         const t = setInterval(refreshKuroStatus, 5000);
@@ -630,6 +642,55 @@ window.__ModuleLoader__.load({
             }),
             h('span', null, 'DSH 启动时自动拉起宠物'),
             h('span', { style: { opacity: 0.7, fontSize: 12 } }, '（仅当选择内嵌猫形象时生效）'),
+          ),
+          // Per-event notice behaviour table.
+          h('div', { style: { marginTop: 14, fontSize: 13 } },
+            h('div', { style: { display: 'flex', gap: 8, fontWeight: 600, marginBottom: 6, opacity: 0.85 } },
+              h('span', { style: { width: 96 } }, '事件'),
+              h('span', { style: { width: 130 } }, '停留时长'),
+              h('span', null, '呼起 DSH'),
+            ),
+            NOTICE_ROWS.map((row) => {
+              const cur = notice[row.key] || {};
+              const seconds = typeof cur.ttlMs === 'number' ? cur.ttlMs / 1000 : NOTICE_DEFAULTS[row.key];
+              const fg = cur.foreground === true;
+              return h('div', { key: row.key, style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 } },
+                h('span', { style: { width: 96, fontSize: 13 } }, row.label),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  max: 300,
+                  step: 5,
+                  value: seconds,
+                  title: '秒。0 = 一直显示，直到点击关闭',
+                  onChange: (e) => {
+                    const v = Math.max(0, Math.min(300, Number(e.target.value) || 0));
+                    const next = { ...notice, [row.key]: { ...cur, ttlMs: v * 1000 } };
+                    setNotice(next);
+                    setPetOption({ notice: next });
+                  },
+                  style: {
+                    width: 70, padding: '4px 8px', borderRadius: 6, fontSize: 13,
+                    border: '1px solid rgba(128,128,128,0.45)', background: 'transparent', color: 'inherit',
+                  },
+                }),
+                h('span', { style: { fontSize: 12, opacity: 0.6 } }, '秒（0=常驻）'),
+                h('label', { style: { display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 13 } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: fg,
+                    onChange: (e) => {
+                      const next = { ...notice, [row.key]: { ...cur, foreground: e.target.checked } };
+                      setNotice(next);
+                      setPetOption({ notice: next });
+                    },
+                  }),
+                  '呼起',
+                ),
+              );
+            }),
+            h('div', { style: { fontSize: 12, opacity: 0.6, marginTop: 4 } },
+              '停留 0 秒表示气泡常驻，点击气泡或 ✕ 才消失。勾选「呼起」后该事件出现时 DSH 主窗会自动弹到前台。'),
           ),
         ) : null,
         h('div', null,

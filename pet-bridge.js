@@ -33,6 +33,8 @@ let state = {
   port: DEFAULT_PORT,
   autostart: false,
   dataDir: null,
+  // Per-kind notice behaviour from the settings page: { ttlMs, foreground, sound }.
+  notice: {},
 };
 
 let sidecarProc = null;
@@ -98,6 +100,8 @@ export function configure(patch) {
   if (typeof autostart === "boolean") state.autostart = autostart;
   if (typeof patch.dataDir === "string" && patch.dataDir) state.dataDir = patch.dataDir;
   if (typeof patch.onLog === "function") state.onLog = patch.onLog;
+  // Per-kind notice overrides: notice: { runningEnd: { ttlMs, foreground, sound }, ... }
+  if (patch.notice && typeof patch.notice === "object") state.notice = patch.notice;
   if (typeof patch.embeddedExe === "string" && patch.embeddedExe && existsSync(patch.embeddedExe)) {
     state.embeddedExe = patch.embeddedExe;
   }
@@ -108,19 +112,27 @@ export function getState() {
   return { ...state, exeFound: !!kuroExe() };
 }
 
-/** dsh-pet task event → KuroCat /hook payload. kind ∈ runningStart|runningEnd|fail|ask */
+/** dsh-pet task event → KuroCat /hook payload. kind ∈ runningStart|runningEnd|fail|ask.
+ *  TTL and foreground behaviour are configurable per event kind from the settings page
+ *  (state.notice[kind]); the values here are just the fallbacks. */
 export function bridgeEvent(kind, detail = {}) {
   if (!state.enabled) return false;
+  const cfg = (state.notice && state.notice[kind]) || {};
   const map = {
-    runningStart: { status: "working", source: "DSH", text: detail.text || "任务执行中…", autoType: true, ttlMs: 45_000, sound: false },
+    runningStart: { status: "working", source: "DSH", text: detail.text || "任务执行中…", autoType: true, sound: false },
     // Completion/failure notices are the ones the user must actually SEE, so they linger
     // longer than the upstream defaults (6.5s/8.5s were easy to miss while reading the chat).
-    runningEnd:   { status: "done",    source: "DSH", text: detail.text || "执行完成", ttlMs: 180_000, sound: true },
-    fail:         { status: "error",   source: "DSH", text: ("执行失败：" + (detail.message || "")).slice(0, 72), ttlMs: 180_000, sound: true },
-    ask:          { status: "waiting", source: "DSH", text: detail.text || "等你确认", ttlMs: 90_000, sound: true },
+    runningEnd:   { status: "done",    source: "DSH", text: detail.text || "执行完成", sound: true },
+    fail:         { status: "error",   source: "DSH", text: ("执行失败：" + (detail.message || "")).slice(0, 72), sound: true },
+    ask:          { status: "waiting", source: "DSH", text: detail.text || "等你确认", sound: true },
   };
   const payload = map[kind];
   if (!payload) return false;
+  // Per-kind overrides: seconds on screen, whether to pull DSH to the foreground, whether
+  // to chime. ttlMs 0 = stay until dismissed by click.
+  payload.ttlMs = cfg.ttlMs ?? DEFAULT_NOTICE_TTL[kind] ?? 45_000;
+  payload.foreground = cfg.foreground ?? false;
+  if (cfg.sound !== undefined) payload.sound = cfg.sound;
   // Carry the session id so the pet's bubble can jump back to that conversation on click.
   if (detail.sessionId) payload.sessionId = String(detail.sessionId);
   if (kind === "runningStart") running = true;
@@ -129,6 +141,14 @@ export function bridgeEvent(kind, detail = {}) {
   if (!flushTimer) flushTimer = setTimeout(flush, 500);
   return true;
 }
+
+/** Fallback TTLs (ms) when the settings page has not customized a kind. 0 = persistent. */
+const DEFAULT_NOTICE_TTL = {
+  runningStart: 45_000,
+  runningEnd: 180_000,
+  fail: 180_000,
+  ask: 180_000,
+};
 
 // ---- persistent "working" state -------------------------------------------------
 // Requirement: while DSH has ANY running task, the cat keeps a bubble on screen — and

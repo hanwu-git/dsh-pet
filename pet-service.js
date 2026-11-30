@@ -46,9 +46,24 @@ const DEFAULT_SETTINGS = {
   petMode: "collie",
   // KuroCat bridge: on by default (zero cost when KuroCat is not running), port 27420.
   petBridge: true, petPort: 27420, petAutostart: false,
+  // Per-event bubble behaviour: seconds on screen (0 = until dismissed) + pull DSH forward.
+  notice: {
+    runningStart: { ttlMs: 45_000, foreground: false },
+    runningEnd: { ttlMs: 180_000, foreground: false },
+    fail: { ttlMs: 180_000, foreground: false },
+    ask: { ttlMs: 180_000, foreground: true },
+  },
 };
 const VALID_SIZES = ["large", "medium", "small"];
 const VALID_PET_MODES = ["collie", "kurocat"];
+// The four notice kinds the settings page can customize.
+const VALID_NOTICE_KINDS = ["runningStart", "runningEnd", "fail", "ask"];
+const DEFAULT_NOTICE = {
+  runningStart: { ttlMs: 45_000, foreground: false },
+  runningEnd: { ttlMs: 180_000, foreground: false },
+  fail: { ttlMs: 180_000, foreground: false },
+  ask: { ttlMs: 180_000, foreground: true },
+};
 
 // Python discovery, in priority order. pythonw.exe first (no console flash), then python.exe.
 // Candidates cover: DSH's own bundled runtime (our primary case), PATH lookups, and the common
@@ -192,6 +207,24 @@ function readPinnedFile() {
   } catch { return false; }
 }
 
+/** Validate a user-supplied notice map: only known kinds, integer ms 0..300000
+ *  (0 = stay until dismissed) and boolean foreground survive. */
+function sanitizeNotice(rawNotice, fallback) {
+  const out = {};
+  for (const kind of VALID_NOTICE_KINDS) {
+    const n = rawNotice[kind];
+    if (n && typeof n === "object") {
+      const entry = {};
+      if (Number.isInteger(n.ttlMs) && n.ttlMs >= 0 && n.ttlMs <= 300_000) entry.ttlMs = n.ttlMs;
+      if (typeof n.foreground === "boolean") entry.foreground = n.foreground;
+      if (Object.keys(entry).length) out[kind] = entry;
+    } else if (fallback && fallback[kind]) {
+      out[kind] = fallback[kind];
+    }
+  }
+  return out;
+}
+
 /** Read persisted pet settings; fall back to defaults on any corruption. */
 function readSettings() {
   try {
@@ -216,7 +249,20 @@ function readSettings() {
     const petPort = Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536
       ? rawPort : DEFAULT_SETTINGS.petPort;
     const petAutostart = typeof rawAutostart === "boolean" ? rawAutostart : DEFAULT_SETTINGS.petAutostart;
-    return { size, sound, image, petMode, petBridge, petPort, petAutostart };
+    // Per-kind notice behaviour from the settings page: { kind: { ttlMs, foreground } }.
+    // Sanitized shallowly: only known kinds, integer ms (0 allowed = stay until dismissed).
+    let notice = { ...DEFAULT_SETTINGS.notice };
+    if (raw && raw.notice && typeof raw.notice === "object") {
+      for (const kind of VALID_NOTICE_KINDS) {
+        const n = raw.notice[kind];
+        if (!n || typeof n !== "object") continue;
+        const entry = {};
+        if (Number.isInteger(n.ttlMs) && n.ttlMs >= 0 && n.ttlMs <= 300_000) entry.ttlMs = n.ttlMs;
+        if (typeof n.foreground === "boolean") entry.foreground = n.foreground;
+        if (Object.keys(entry).length) notice[kind] = entry;
+      }
+    }
+    return { size, sound, image, petMode, petBridge, petPort, petAutostart, notice };
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 
@@ -235,17 +281,20 @@ function writeSettings(patch) {
       ? patch.petPort : current.petPort,
     petAutostart: patch && typeof patch.petAutostart === "boolean"
       ? patch.petAutostart : current.petAutostart,
+    notice: patch && patch.notice && typeof patch.notice === "object"
+      ? sanitizeNotice(patch.notice, current.notice) : current.notice,
   };
   try {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(SETTINGS_FILE, JSON.stringify(next));
-    logLine("settings", { size: next.size, sound: next.sound, image: next.image, petMode: next.petMode, petBridge: next.petBridge, petPort: next.petPort });
+    logLine("settings", { size: next.size, sound: next.sound, image: next.image, petMode: next.petMode, petBridge: next.petBridge, petPort: next.petPort, notice: JSON.stringify(next.notice) });
   } catch { /* ignore */ }
   // Keep the bridge in sync with persisted settings (enabled flag, port, autostart).
   petBridge.configure({
     petBridge: next.petBridge,
     petPort: next.petPort,
     petAutostart: next.petAutostart,
+    notice: next.notice,
     dataDir: stateDir,
     onLog: logLine,
     embeddedExe: existsSync(EMBEDDED_PET_EXE) ? EMBEDDED_PET_EXE : null,
@@ -429,6 +478,7 @@ export function apply(ctx) {
       petBridge: s.petBridge,
       petPort: s.petPort,
       petAutostart: s.petAutostart,
+    notice: s.notice,
       dataDir: stateDir,
       onLog: logLine,
       // Vendored exe preferred; bridge falls back to the official install when absent.
@@ -657,8 +707,11 @@ export function apply(ctx) {
           size: s.size, sound: s.sound, image: s.image,
           petMode: s.petMode, petBridge: s.petBridge, petPort: s.petPort,
           petAutostart: s.petAutostart,
+    notice: s.notice,
           // Plugin version from package.json, shown in the settings page header.
           version: PLUGIN_VERSION,
+          // Per-event bubble behaviour for the settings page table.
+          notice: s.notice,
           // True when a user-uploaded artwork exists and can be restored via settings.image.
           hasCustomImage: existsSync(CUSTOM_PET_FILE),
           // The settings UI and the pin tooltip explain a failed launch with this flag.
@@ -673,6 +726,7 @@ export function apply(ctx) {
         const s = readSettings();
         petBridge.configure({
           petBridge: s.petBridge, petPort: s.petPort, petAutostart: s.petAutostart,
+    notice: s.notice,
           dataDir: stateDir,
           onLog: logLine,
           embeddedExe: existsSync(EMBEDDED_PET_EXE) ? EMBEDDED_PET_EXE : null,
@@ -735,6 +789,11 @@ export function apply(ctx) {
         if (Object.prototype.hasOwnProperty.call(value, "petPort")
           && !(Number.isInteger(value.petPort) && value.petPort > 0 && value.petPort < 65536)) {
           sendJson(res, 400, { ok: false, error: "bad petPort" });
+          return;
+        }
+        if (Object.prototype.hasOwnProperty.call(value, "notice")
+          && (typeof value.notice !== "object" || value.notice === null)) {
+          sendJson(res, 400, { ok: false, error: "bad notice" });
           return;
         }
         // Side effects now live inside writeSettings (so they also fire on apply-time

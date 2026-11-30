@@ -515,6 +515,8 @@ export class AgentCompanionController {
   }
 
   private scheduleTtlClear(ms: number): void {
+    // dsh-pet: ttlMs 0 = stay until dismissed by click (configured via the settings page).
+    if (ms <= 0) return;
     this.clearTtlTimer();
     this.ttlTimer = window.setTimeout(() => {
       this.ttlTimer = null;

@@ -217,10 +217,12 @@ pub fn parse_hook_payload(
         .and_then(|s| clean_short_text(s, 72));
     let explicit_sound = raw.get("sound").and_then(|v| v.as_bool());
     let explicit_auto_type = raw.get("autoType").and_then(|v| v.as_bool());
+    // dsh-pet: ttlMs 0 means "stay until dismissed" — the frontend treats 0 as no auto-hide.
+    // The 1s floor only applies to non-zero values; upstream clamped 1s..300s unconditionally.
     let explicit_ttl = raw
         .get("ttlMs")
         .and_then(|v| v.as_u64())
-        .map(|v| v.clamp(1_000, 300_000));
+        .map(|v| if v == 0 { 0 } else { v.clamp(1_000, 300_000) });
     // dsh-pet: forwarded verbatim so a bubble click can re-open the originating session.
     let session_id = raw
         .get("sessionId")
@@ -268,6 +270,9 @@ pub fn parse_hook_payload(
                     .and_then(|s| clean_short_text(s, 36)),
                 auto_type: Some(explicit_auto_type.unwrap_or(default_auto_type)),
                 sound: Some(explicit_sound.unwrap_or(default_sound)),
+                // dsh-pet: explicit_ttl may be Some(0) = persistent (stay until dismissed).
+                // Some(0) || None both map to the default here — distinguish them so a
+                // configured persistent bubble survives: unwrap_or_else honours Some(0).
                 ttl_ms: Some(explicit_ttl.unwrap_or(default_ttl)),
                 session_id: session_id.clone(),
                 ts,
