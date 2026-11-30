@@ -115,8 +115,8 @@ export function bridgeEvent(kind, detail = {}) {
     runningStart: { status: "working", source: "DSH", text: detail.text || "任务执行中…", autoType: true, ttlMs: 45_000, sound: false },
     // Completion/failure notices are the ones the user must actually SEE, so they linger
     // longer than the upstream defaults (6.5s/8.5s were easy to miss while reading the chat).
-    runningEnd:   { status: "done",    source: "DSH", text: detail.text || "执行完成", ttlMs: 20_000, sound: true },
-    fail:         { status: "error",   source: "DSH", text: ("执行失败：" + (detail.message || "")).slice(0, 72), ttlMs: 20_000, sound: true },
+    runningEnd:   { status: "done",    source: "DSH", text: detail.text || "执行完成", ttlMs: 180_000, sound: true },
+    fail:         { status: "error",   source: "DSH", text: ("执行失败：" + (detail.message || "")).slice(0, 72), ttlMs: 180_000, sound: true },
     ask:          { status: "waiting", source: "DSH", text: detail.text || "等你确认", ttlMs: 90_000, sound: true },
   };
   const payload = map[kind];
