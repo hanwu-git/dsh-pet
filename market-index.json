@@ -72,7 +72,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/hanwu-git/dsh-pet",
-            "commit": "PLACEHOLDER-FILLED-AFTER-PUSH"
+            "commit": "735c027abd1dc57896221c9a54f8696f1d756ad1"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.1"
