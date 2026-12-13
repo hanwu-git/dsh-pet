@@ -11,15 +11,24 @@
   "metadata": {
     "categories": {
       "appearance": {
-        "title": { "zh": "外观与桌面", "en": "Appearance & Desktop" }
+        "title": {
+          "zh": "外观与桌面",
+          "en": "Appearance & Desktop"
+        }
       }
     },
     "labels": {
       "desktop-pet": {
-        "title": { "zh": "桌面宠物", "en": "Desktop pet" }
+        "title": {
+          "zh": "桌面宠物",
+          "en": "Desktop pet"
+        }
       },
       "notifications": {
-        "title": { "zh": "任务通知", "en": "Notifications" }
+        "title": {
+          "zh": "任务通知",
+          "en": "Notifications"
+        }
       }
     },
     "sortKeys": {}
@@ -44,10 +53,31 @@
       },
       "metadata": {
         "category": "appearance",
-        "keywords": ["desktop-pet", "pet", "notifications", "task-status", "border-collie"],
-        "labels": ["desktop-pet", "notifications"]
+        "keywords": [
+          "desktop-pet",
+          "pet",
+          "notifications",
+          "task-status",
+          "border-collie"
+        ],
+        "labels": [
+          "desktop-pet",
+          "notifications"
+        ]
       },
       "versions": [
+        {
+          "version": "2.1.2",
+          "publishTimestamp": 1797154000,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/hanwu-git/dsh-pet",
+            "commit": "PLACEHOLDER-FILLED-AFTER-PUSH"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1"
+          }
+        },
         {
           "version": "2.1.1",
           "publishTimestamp": 1796090000,
@@ -57,7 +87,7 @@
             "commit": "9837da032d1174b674eb1e2cad308459f51a9ae1"
           },
           "engines": {
-            "dsh": ">=0.2.0"
+            "dsh": ">=0.2.0 <0.3.0-rc.1"
           }
         },
         {

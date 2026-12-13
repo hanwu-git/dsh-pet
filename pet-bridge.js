@@ -114,9 +114,20 @@ export function getState() {
 
 /** dsh-pet task event → KuroCat /hook payload. kind ∈ runningStart|runningEnd|fail|ask.
  *  TTL and foreground behaviour are configurable per event kind from the settings page
- *  (state.notice[kind]); the values here are just the fallbacks. */
+ *  (state.notice[kind]); the values here are just the fallbacks.
+ *
+ *  Ordering guard: DSH emits agent/error BEFORE the trailing agent/status=idle. The idle
+ *  becomes runningEnd ("执行完成"), which would overwrite the failure notice 1–2 s later.
+ *  After a fail, the next runningEnd within this window is suppressed — the failure notice
+ *  IS the task outcome. */
+const FAIL_SUPPRESS_MS = 10_000;
+let lastFailAt = 0;
 export function bridgeEvent(kind, detail = {}) {
   if (!state.enabled) return false;
+  if (kind === "runningEnd" && lastFailAt && Date.now() - lastFailAt < FAIL_SUPPRESS_MS) {
+    // The trailing idle status after an agent/error: keep the failure notice on screen.
+    return false;
+  }
   const cfg = (state.notice && state.notice[kind]) || {};
   const map = {
     runningStart: { status: "working", source: "DSH", text: detail.text || "任务执行中…", autoType: true, sound: false },
@@ -137,6 +148,7 @@ export function bridgeEvent(kind, detail = {}) {
   if (detail.sessionId) payload.sessionId = String(detail.sessionId);
   if (kind === "runningStart") running = true;
   if (kind === "runningEnd" || kind === "fail") running = false;
+  if (kind === "fail") lastFailAt = Date.now();
   pending.set(kind, payload);
   if (!flushTimer) flushTimer = setTimeout(flush, 500);
   return true;

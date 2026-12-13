@@ -23,9 +23,10 @@ try {
 } catch { /* keep fallback */ }
 
 export const name = "border-collie-pet-host";
-/** Service fields the function plugin touches: webServer for the RPC route, connection for the
- * trust fence. Task signals arrive as plain ctx.on emissions, so no other fields are needed. */
-export const inject = ["webServer", "connection"];
+/** Service fields the function plugin touches: webServer for the RPC route. The connection
+ *  service is no longer injected: 0.3.0 moved request authentication into webServer route
+ *  auth ("required"), so the old requestRejection hook is gone. */
+export const inject = ["webServer"];
 export const BUILD = "v4-dshpet-rebrand";
 
 const stateDir = join(packageDir, ".companion");
@@ -169,6 +170,11 @@ let pendingNavigation = null;
 let navPollInFlight = false;
 // Seen session/event types (diagnostics for the "ask never fired" mystery).
 const diagTypes = new Map();
+// Suppression window: agent/error is followed by agent/status=idle within ~1-2s. The
+// idle writes a runningEnd (执行完成) that would overwrite the fail record in state.json —
+// the collie window then shows 执行成功 for a FAILED task. Same guard the bridge has.
+let lastFailAt = 0;
+const FAIL_SUPPRESS_MS = 10_000;
 
 function writeState(patch) {
   try {
@@ -535,9 +541,10 @@ export function apply(ctx) {
       writeState({ active: true });
     } else {
       if (id) { runningSet.delete(id); runningSince.delete(id); }
-      if (bridgeOn && runningSet.size === 0) petBridge.bridgeEvent("runningEnd", { sessionId: id });
+      const suppress = lastFailAt && Date.now() - lastFailAt < FAIL_SUPPRESS_MS;
+      if (bridgeOn && runningSet.size === 0 && !suppress) petBridge.bridgeEvent("runningEnd", { sessionId: id });
       if (!pinned) return;
-      writeState({ active: runningSet.size > 0, runningEnd: { id } });
+      if (!suppress) writeState({ active: runningSet.size > 0, runningEnd: { id } });
     }
   }, { global: true });
   // An agent can finish WITHOUT ever emitting agent/status=idle (disposal path). Without
@@ -561,6 +568,7 @@ export function apply(ctx) {
     if (bridgeOn && runningSet.size === 0) petBridge.bridgeEvent("runningEnd", { sessionId: id });
   }, { global: true });
   ctx.on("agent/error", ({ agent, error }) => {
+    lastFailAt = Date.now();
     const message = String((error && error.message) || "执行出错").slice(0, 60);
     if (bridgeOn) petBridge.bridgeEvent("fail", { message, sessionId: agent && agent.id });
     if (!pinned) return;
@@ -665,13 +673,16 @@ export function apply(ctx) {
   }, 3_000);
   ctx.effect(() => () => clearInterval(workingHeartbeat));
 
-  // RPC route behind the connection trust fence (browser cookie is verified per request).
+  // RPC route. 0.3.0 moved the trust fence into the webserver itself: routes declare
+  // auth: "required" and the connection layer supplies a peer via webserver/authorize —
+  // the old ctx.connection.requestRejection hook no longer exists (removed in 0.3.0;
+  // calling it was throwing and surfacing as "切换失败: internal error"). auth: "required"
+  // keeps the browser-cookie fence: unauthenticated callers (external processes) get 503.
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",
     path: RPC_PATH,
+    auth: "required",
     handler: (req, res) => (async () => {
-      const rejection = Reflect.get(ctx, "connection") && ctx.connection.requestRejection(req);
-      if (rejection !== undefined) { res.statusCode = rejection; res.end(); return; }
       if (req.method !== "POST") {
         res.statusCode = 405;
         res.setHeader("allow", "POST");
@@ -857,7 +868,12 @@ export function apply(ctx) {
         return;
       }
       sendJson(res, 404, { ok: false, error: "unknown action" });
-    })().catch(() => sendJson(res, 500, { ok: false, error: "internal error" })),
+    })().catch((error) => {
+      // Surface the real reason: this 500 is what the settings page shows as
+      // "切换失败: internal error"; the bare message hid the actual throw.
+      logLine("rpc-error", { error: String((error && error.stack) || error) });
+      sendJson(res, 500, { ok: false, error: String((error && error.message) || "internal error") });
+    }),
   }), "border-collie-pet-route");
 }
 
