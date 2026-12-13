@@ -686,11 +686,16 @@ export function apply(ctx) {
       // 0.2.x fence: requestRejection lived on the connection service. Feature-detected so
       // this single build runs on both DSH lines — on 0.3.0 the method is gone and the
       // route-level auth above takes over instead.
-      const conn = ctx.connection;
-      if (conn && typeof conn.requestRejection === "function") {
-        const rejection = conn.requestRejection(req);
-        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return; }
-      }
+      // 0.2 fence, capability-probed: reading ctx.connection on 0.3.0 throws (the service
+      // is absent AND undeclared), so never touch it with a bare property read.
+      let legacyRejection;
+      try {
+        const conn = ctx.connection;
+        if (conn && typeof conn.requestRejection === "function") {
+          legacyRejection = conn.requestRejection(req);
+        }
+      } catch { /* 0.3.0: no connection service — route auth above already fenced */ }
+      if (legacyRejection !== undefined) { res.statusCode = legacyRejection; res.end(); return; }
       if (req.method !== "POST") {
         res.statusCode = 405;
         res.setHeader("allow", "POST");
