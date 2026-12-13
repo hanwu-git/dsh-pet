@@ -23,10 +23,10 @@ try {
 } catch { /* keep fallback */ }
 
 export const name = "border-collie-pet-host";
-/** Service fields the function plugin touches: webServer for the RPC route. The connection
- *  service is no longer injected: 0.3.0 moved request authentication into webServer route
- *  auth ("required"), so the old requestRejection hook is gone. */
-export const inject = ["webServer"];
+/** Service fields: webServer for the RPC route on both DSH lines. connection is needed only
+ *  on 0.2.x (its requestRejection is the cookie fence); 0.3.0 removed it in favour of route
+ *  auth, so declare it anyway — injecting a service that exists on both lines is harmless. */
+export const inject = ["webServer"]; // NOT "connection": on 0.3.0 that service no longer exists, and a declared-but-missing service keeps the whole plugin INACTIVE (cordis _checkImpl). 0.2's requestRejection is reached via ctx at runtime, feature-detected.
 export const BUILD = "v4-dshpet-rebrand";
 
 const stateDir = join(packageDir, ".companion");
@@ -681,8 +681,16 @@ export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: "exact",
     path: RPC_PATH,
-    auth: "required",
+    auth: "required", // 0.3.0+: the webserver enforces the browser-cookie fence itself
     handler: (req, res) => (async () => {
+      // 0.2.x fence: requestRejection lived on the connection service. Feature-detected so
+      // this single build runs on both DSH lines — on 0.3.0 the method is gone and the
+      // route-level auth above takes over instead.
+      const conn = ctx.connection;
+      if (conn && typeof conn.requestRejection === "function") {
+        const rejection = conn.requestRejection(req);
+        if (rejection !== undefined) { res.statusCode = rejection; res.end(); return; }
+      }
       if (req.method !== "POST") {
         res.statusCode = 405;
         res.setHeader("allow", "POST");
