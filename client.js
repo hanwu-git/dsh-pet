@@ -346,6 +346,8 @@ window.__ModuleLoader__.load({
       const [imageMsg, setImageMsg] = React.useState(null); // {ok, text}
       const [pickedPreview, setPickedPreview] = React.useState(null); // data URL being uploaded
       const [version, setVersion] = React.useState('');
+      // Vendored pet engine version (A4 provenance label, shown in kurocat pet mode).
+      const [engineVersion, setEngineVersion] = React.useState('');
       // Pet mode + KuroCat bridge state.
       const [petMode, setPetMode] = React.useState('collie');
       const [petEnabled, setPetEnabled] = React.useState(true);
@@ -379,6 +381,7 @@ window.__ModuleLoader__.load({
           setImageMode(r.image === 'custom' && r.hasCustomImage ? 'custom' : 'default');
           setHasCustom(!!r.hasCustomImage);
           setVersion(r.version || '');
+          setEngineVersion(r.engineVersion || '');
           setPetMode(r.petMode === 'kurocat' ? 'kurocat' : 'collie');
           setPetEnabled(r.petBridge !== false);
           setPetAutostart(!!r.petAutostart);
@@ -570,6 +573,13 @@ window.__ModuleLoader__.load({
                 border: '1px solid rgba(128,128,128,0.4)',
               },
             }, 'v' + version) : null,
+            petMode === 'kurocat' && engineVersion ? h('span', {
+              style: {
+                fontSize: 11, fontWeight: 500, opacity: 0.55,
+                padding: '2px 8px', borderRadius: 10,
+                border: '1px dashed rgba(128,128,128,0.4)',
+              },
+            }, '引擎 v' + engineVersion) : null,
           ),
           h('p', { style: { margin: 0, fontSize: 13, opacity: 0.72 } },
             '设置桌面宠物的图片、显示尺寸与气泡提示音。修改后立即生效并自动保存。'),

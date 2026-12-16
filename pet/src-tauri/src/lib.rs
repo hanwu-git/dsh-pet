@@ -821,7 +821,8 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         "workbuddy_hooks": {
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
+                // v5.1.7 #153: NO PreToolUse here — blocking per-tool-call hooks make the AI
+                // host wait on a fresh process spawn for every tool use and can deadlock.
                 "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
                 "PermissionRequest": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": wb_cmd, "timeout": 3 }] }]
@@ -830,8 +831,9 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         "deepseek_harness_hooks": {
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
-                "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
+                // v5.1.7 #153: NO PreToolUse — the DSH host already drives per-tool pet
+                // updates natively via the plugin's session events (A1 thinking/working).
+                "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
                 "PermissionRequest": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": dsh_cmd, "timeout": 3 }] }]
             }
@@ -839,7 +841,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         "codex_hooks_json": {
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
+                // v5.1.7 #153: NO PreToolUse (deadlock class).
                 "PermissionRequest": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": codex_cmd, "timeout": 3 }] }]
             }
@@ -851,7 +853,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         "qwen_code_hooks": {
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
+                // v5.1.7 #153: NO PreToolUse (deadlock class).
                 "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
                 "PermissionRequest": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": qwen_cmd, "timeout": 3 }] }]
@@ -861,6 +863,8 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
             "dshpet-companion": {
                 "SessionStart": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
                 "PreInvocation": [{ "type": "command", "command": agy_cmd, "timeout": 3 }],
+                // PostToolUse is a post-event (non-blocking, #153-safe). NO PreToolUse —
+                // legacy Antigravity project-level PreToolUse hooks fail closed and deadlock.
                 "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": agy_cmd, "timeout": 3 }] }],
                 "Stop": [{ "type": "command", "command": agy_cmd, "timeout": 3 }]
             }
@@ -868,7 +872,7 @@ fn get_agent_hooks_config(state: State<'_, AppState>) -> String {
         "claude_code_hooks": {
             "hooks": {
                 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
-                "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
+                // v5.1.7 #153: NO PreToolUse (deadlock class).
                 "PostToolUseFailure": [{ "matcher": "*", "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "PermissionRequest": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }],
                 "Stop": [{ "hooks": [{ "type": "command", "command": claude_cmd, "timeout": 3 }] }]

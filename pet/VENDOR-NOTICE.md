@@ -5,10 +5,14 @@
 
 ## 来源
 
-- 上游仓库：https://github.com/hanwu-git/dsh-pet
+- 参考仓库（上游原型）：https://github.com/qianyiai/KuroCat
 - Base commit：`1df9f3f`（v5.1.3 系列，Windows 主目标）
 - 上游许可证：MIT（保留于本目录 `LICENSE`，版权归 DSH Pet 作者 Kevin Hao / qianyiai 所有）
 - 本项目整体许可证：MIT（见仓库根 `source/LICENSE`）
+
+> 勘误（2026-12-15）：早期版本误将 `hanwu-git/dsh-pet`（本插件自己的整合仓库）标注为
+> 上游来源。真正的原型参考是 `qianyiai/KuroCat`。上游仅作参考：dsh-pet 保持独立演进，
+> 只 cherry-pick 修复与思路，不整体跟随上游（见仓库长期铁律）。
 
 ## 相对上游的修改（dsh-pet 集成）
 

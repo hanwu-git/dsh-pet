@@ -48,7 +48,11 @@ const DEFAULT_SETTINGS = {
   // KuroCat bridge: on by default (zero cost when KuroCat is not running), port 27420.
   petBridge: true, petPort: 27420, petAutostart: false,
   // Per-event bubble behaviour: seconds on screen (0 = until dismissed) + pull DSH forward.
+  // thinkingStart (dsh-pet v2.2): the model-generation phase before the first tool call,
+  // rendered by the pet's native "thinking" status (chin-rest animation). Persistent like
+  // runningStart: it stays until upgraded to working or cleared by an end event.
   notice: {
+    thinkingStart: { ttlMs: 0, foreground: false },
     runningStart: { ttlMs: 0, foreground: false },
     runningEnd: { ttlMs: 180_000, foreground: false },
     fail: { ttlMs: 180_000, foreground: false },
@@ -58,8 +62,10 @@ const DEFAULT_SETTINGS = {
 const VALID_SIZES = ["large", "medium", "small"];
 const VALID_PET_MODES = ["collie", "kurocat"];
 // The four notice kinds the settings page can customize.
-const VALID_NOTICE_KINDS = ["runningStart", "runningEnd", "fail", "ask"];
+// v2.2: thinkingStart joins the set (model-generation phase before the first tool call).
+const VALID_NOTICE_KINDS = ["thinkingStart", "runningStart", "runningEnd", "fail", "ask"];
 const DEFAULT_NOTICE = {
+  thinkingStart: { ttlMs: 0, foreground: false },
   runningStart: { ttlMs: 0, foreground: false },
   runningEnd: { ttlMs: 180_000, foreground: false },
   fail: { ttlMs: 180_000, foreground: false },
@@ -110,6 +116,15 @@ const EMBEDDED_PET_EXE = [
   EMBEDDED_PET_DEBUG_EXE,
   EMBEDDED_PET_DEBUG_EXE_LEGACY,
 ].find((p) => existsSync(p)) ?? null;
+// Vendored engine version for the settings page label (A4): read from the Tauri config of
+// the vendored engine once at module load. "5.1.3" — NOT source/pet/package.json, whose
+// version tracks the vite frontend app, not the pet engine.
+let ENGINE_VERSION = "";
+try {
+  ENGINE_VERSION = JSON.parse(
+    readFileSync(join(packageDir, "pet", "src-tauri", "tauri.conf.json"), "utf8"),
+  ).version || "";
+} catch { /* stays empty; settings page hides the label */ }
 // Win32 helper that brings the DSH main window to the foreground (same enumeration logic
 // as companion.py). Fired when a "waiting" event flows to the KuroCat pet, so the user is
 // pulled back to the conversation that needs them.
@@ -170,6 +185,42 @@ let pendingNavigation = null;
 let navPollInFlight = false;
 // Seen session/event types (diagnostics for the "ask never fired" mystery).
 const diagTypes = new Map();
+// Per-session phase (v2.2 A1): "thinking" between step/start and the first tool/call of the
+// step, "working" once tools run. The bridge bubble shows thinking while ANY session is in
+// the thinking phase and none is working — the same split upstream KuroCat v5.2.2 (#250)
+// introduced, but driven by DSH's own event stream (no hook protocol change needed).
+const sessionPhase = new Map(); // id → "thinking" | "working"
+// Per-session usage totals (v2.2 A2), accumulated from assistant/message data.usage
+// (TokenUsage: input/output/cacheRead/cacheWrite/reasoning). v2.2.1: the completion bubble
+// no longer renders them (single-line pill overflow), but accumulation stays — the numbers
+// are cheap and may feed the status RPC / state.json consumers later.
+const usageBySession = new Map(); // id → {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens}
+function addUsage(id, usage) {
+  if (!id || !usage || typeof usage !== "object") return;
+  const cur = usageBySession.get(id) || {
+    inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0,
+  };
+  for (const k of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"]) {
+    const v = usage[k];
+    if (Number.isFinite(v) && v > 0) cur[k] += v;
+  }
+  usageBySession.set(id, cur);
+}
+function fmtK(n) {
+  return n >= 1000 ? (Math.round(n / 100) / 10).toFixed(1) + "k" : String(Math.round(n));
+}
+/** The phase to show RIGHT NOW across all running sessions: working wins over thinking. */
+function currentPhase() {
+  let thinking = false;
+  for (const phase of sessionPhase.values()) {
+    if (phase === "working") return "working";
+    if (phase === "thinking") thinking = true;
+  }
+  return thinking ? "thinking" : null;
+}
+// Last phase the bridge was told about ("thinking" | "working" | null). Reset on every end
+// path so a NEW task always re-sends its initial phase instead of being deduped away.
+let lastPhaseSent = null;
 // Suppression window: agent/error is followed by agent/status=idle within ~1-2s. The
 // idle writes a runningEnd (执行完成) that would overwrite the fail record in state.json —
 // the collie window then shows 执行成功 for a FAILED task. Same guard the bridge has.
@@ -535,14 +586,44 @@ export function apply(ctx) {
   ctx.on("agent/status", ({ agent, status }) => {
     const id = agent && agent.id;
     if (status === "running") {
-      if (id) { runningSet.add(id); runningSince.set(id, Date.now()); }
-      if (bridgeOn && runningSet.size === 1) petBridge.bridgeEvent("runningStart", { sessionId: id });
+      // v2.2 A1: the FIRST session of a burst starts in the thinking phase (the model is
+      // generating before its first tool call); a session joining an already-working burst
+      // goes straight to working so the bubble never downgrades.
+      const first = runningSet.size === 0;
+      if (id) {
+        runningSet.add(id); runningSince.set(id, Date.now());
+        sessionPhase.set(id, first ? "thinking" : "working");
+      }
+      if (bridgeOn) {
+        const phase = currentPhase();
+        if (phase && phase !== lastPhaseSent) {
+          lastPhaseSent = phase;
+          petBridge.bridgeEvent(phase === "thinking" ? "thinkingStart" : "runningStart", { sessionId: id });
+        }
+      }
       if (!pinned) return;
       writeState({ active: true });
     } else {
-      if (id) { runningSet.delete(id); runningSince.delete(id); }
+      if (id) { runningSet.delete(id); runningSince.delete(id); sessionPhase.delete(id); }
       const suppress = lastFailAt && Date.now() - lastFailAt < FAIL_SUPPRESS_MS;
-      if (bridgeOn && runningSet.size === 0 && !suppress) petBridge.bridgeEvent("runningEnd", { sessionId: id });
+      // v2.2.1: the completion bubble is a plain fixed label again, so nothing renders the
+      // totals — just drop this session's bookkeeping (the map must not leak across tasks).
+      if (id) usageBySession.delete(id);
+      if (bridgeOn && runningSet.size === 0) {
+        lastPhaseSent = null;
+        // v2.2.1: plain "执行完成" again — the usage suffix ("入 X · 出 Y · 缓存 Z tok")
+        // overflowed the pet's single-line pill and was clipped mid-suffix. The totals
+        // still live in state.json / the status RPC for anyone who wants them.
+        if (!suppress) petBridge.bridgeEvent("runningEnd", { sessionId: id, text: "执行完成" });
+      } else if (bridgeOn && runningSet.size > 0) {
+        // Other sessions still run: re-assert their phase if the ended one was the only
+        // worker (e.g. a thinking-only session remains → bubble flips back to 思考中).
+        const phase = currentPhase();
+        if (phase && phase !== lastPhaseSent) {
+          lastPhaseSent = phase;
+          petBridge.bridgeEvent(phase === "thinking" ? "thinkingStart" : "runningStart", { sessionId: id });
+        }
+      }
       if (!pinned) return;
       if (!suppress) writeState({ active: runningSet.size > 0, runningEnd: { id } });
     }
@@ -555,6 +636,9 @@ export function apply(ctx) {
     if (!id || !runningSet.has(id)) return;
     runningSet.delete(id);
     runningSince.delete(id);
+    sessionPhase.delete(id);
+    usageBySession.delete(id);
+    if (runningSet.size === 0) lastPhaseSent = null;
     if (bridgeOn && runningSet.size === 0) petBridge.bridgeEvent("runningEnd", { sessionId: id });
     if (pinned) writeState({ active: runningSet.size > 0, runningEnd: { id } });
   }, { global: true });
@@ -565,6 +649,9 @@ export function apply(ctx) {
     if (!id || !runningSet.has(id)) return;
     runningSet.delete(id);
     runningSince.delete(id);
+    sessionPhase.delete(id);
+    usageBySession.delete(id);
+    if (runningSet.size === 0) lastPhaseSent = null;
     if (bridgeOn && runningSet.size === 0) petBridge.bridgeEvent("runningEnd", { sessionId: id });
   }, { global: true });
   ctx.on("agent/error", ({ agent, error }) => {
@@ -580,6 +667,27 @@ export function apply(ctx) {
     diagTypes.set(String(event.type), (diagTypes.get(String(event.type)) ?? 0) + 1);
     if (diagTypes.size <= 24) {
       logLine("session-event", { type: String(event.type), total: diagTypes.size });
+    }
+    // v2.2 A2: accumulate provider usage per session (TokenUsage on assistant/message).
+    if (event.type === "assistant/message") {
+      addUsage(session && session.id, event.data && event.data.usage);
+    }
+    // v2.2 A1: step/start = the model is generating (no tools yet) → thinking phase.
+    if (event.type === "step/start" && runningSet.has(session && session.id)) {
+      sessionPhase.set(session.id, "thinking");
+      if (bridgeOn && lastPhaseSent !== "thinking" && currentPhase() === "thinking") {
+        lastPhaseSent = "thinking";
+        petBridge.bridgeEvent("thinkingStart", { sessionId: session.id });
+      }
+    }
+    // Any tool call means real work → working phase (overrides thinking). Fires for every
+    // tool, not just ask_user_question; the bridge dedupes via lastPhaseSent.
+    if (event.type === "tool/call" && runningSet.has(session && session.id)) {
+      sessionPhase.set(session.id, "working");
+      if (bridgeOn && lastPhaseSent !== "working") {
+        lastPhaseSent = "working";
+        petBridge.bridgeEvent("runningStart", { sessionId: session.id });
+      }
     }
     const isAsk = (event.type === "tool/call" && event.data && event.data.name === "ask_user_question")
       || event.type === "approval/asked";
@@ -658,18 +766,31 @@ export function apply(ctx) {
       if (now - since > STALE_RUNNING_MS) {
         runningSet.delete(id);
         runningSince.delete(id);
+        sessionPhase.delete(id);
+        usageBySession.delete(id);
         dropped = true;
       }
     }
     if (dropped) {
       logLine("running-set-pruned", { remaining: runningSet.size });
       if (runningSet.size === 0) {
+        lastPhaseSent = null;
         petBridge.bridgeEvent("runningEnd");
         return;
       }
     }
     if (!petBridge.isRunning()) return;
-    petBridge.bridgeEvent("runningStart", { text: "任务执行中…" });
+    // v2.2 A1: re-assert whichever phase is live so dismissal-recovery restores the RIGHT
+    // bubble (思考中 vs 任务执行中), not always the working one.
+    const phase = currentPhase();
+    if (!phase) return;
+    lastPhaseSent = phase;
+    // v2.2 A3: concurrent sessions are counted in the bubble text so "one task" no longer
+    // hides the others (upstream #123's idea, folded into our existing single-bubble UI).
+    const n = runningSet.size;
+    const base = phase === "thinking" ? "思考中…" : "任务执行中…";
+    petBridge.bridgeEvent(phase === "thinking" ? "thinkingStart" : "runningStart",
+      { text: n > 1 ? n + " 个任务运行中 · " + base : base });
   }, 3_000);
   ctx.effect(() => () => clearInterval(workingHeartbeat));
 
@@ -731,9 +852,11 @@ export function apply(ctx) {
           size: s.size, sound: s.sound, image: s.image,
           petMode: s.petMode, petBridge: s.petBridge, petPort: s.petPort,
           petAutostart: s.petAutostart,
-    notice: s.notice,
           // Plugin version from package.json, shown in the settings page header.
           version: PLUGIN_VERSION,
+          // Vendored pet engine version (from pet/src-tauri/tauri.conf.json), shown as a
+          // second badge in pet mode "kurocat" (A4 provenance label).
+          engineVersion: ENGINE_VERSION,
           // Per-event bubble behaviour for the settings page table.
           notice: s.notice,
           // True when a user-uploaded artwork exists and can be restored via settings.image.

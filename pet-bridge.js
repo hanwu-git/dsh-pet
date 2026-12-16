@@ -130,11 +130,18 @@ export function bridgeEvent(kind, detail = {}) {
   }
   const cfg = (state.notice && state.notice[kind]) || {};
   const map = {
+    // v2.2: model-generation phase before the first tool call. The vendored engine's /hook
+    // already maps status:"thinking" to its native thinking bubble (chin-rest animation);
+    // autoType stays false — nothing is being typed yet. Persistent (ttlMs 0) like working.
+    thinkingStart: { status: "thinking", source: "DSH", text: detail.text || "思考中…", autoType: false, sound: false },
     runningStart: { status: "working", source: "DSH", text: detail.text || "任务执行中…", autoType: true, sound: false },
     // Completion/failure notices are the ones the user must actually SEE, so they linger
     // longer than the upstream defaults (6.5s/8.5s were easy to miss while reading the chat).
     runningEnd:   { status: "done",    source: "DSH", text: detail.text || "执行完成", sound: true },
-    fail:         { status: "error",   source: "DSH", text: ("执行失败：" + (detail.message || "")).slice(0, 72), sound: true },
+    // v2.2.1: fixed short texts again. Embedding detail.message ("执行失败：编译错误 …")
+    // overflowed the pet's single-line pill and clipped mid-word; the full error already
+    // reaches the DSH chat and host log, so the bubble stays a compact fixed label.
+    fail:         { status: "error",   source: "DSH", text: "执行失败", sound: true },
     ask:          { status: "waiting", source: "DSH", text: detail.text || "等你确认", sound: true },
   };
   const payload = map[kind];
@@ -146,7 +153,8 @@ export function bridgeEvent(kind, detail = {}) {
   if (cfg.sound !== undefined) payload.sound = cfg.sound;
   // Carry the session id so the pet's bubble can jump back to that conversation on click.
   if (detail.sessionId) payload.sessionId = String(detail.sessionId);
-  if (kind === "runningStart") running = true;
+  // thinking is part of "a task is running": the working-heartbeat must keep flowing.
+  if (kind === "runningStart" || kind === "thinkingStart") running = true;
   if (kind === "runningEnd" || kind === "fail") running = false;
   if (kind === "fail") lastFailAt = Date.now();
   pending.set(kind, payload);
@@ -159,6 +167,7 @@ export function bridgeEvent(kind, detail = {}) {
  *  heartbeat re-asserts it, and runningEnd clears it. A TTL here would blank the bubble
  *  mid-task (the old 45s default did exactly that on longer tasks). */
 const DEFAULT_NOTICE_TTL = {
+  thinkingStart: 0,
   runningStart: 0,
   runningEnd: 180_000,
   fail: 180_000,

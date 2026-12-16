@@ -211,6 +211,12 @@ let loading3dPromise: Promise<void> | null = null;
 let dispose3dTimer: number | null = null;
 const IDLE_3D_DISPOSE_MS = 8000;
 let webgl3dUnavailable = false;
+// #292 backport (upstream v5.2.5): after a `webglcontextlost`, transient sleep/wake or
+// GPU driver resets can take a while to restore D3D11/WebGL. Retry engine creation with
+// this backoff BEFORE ever persisting a fallback out of 3D mode.
+let webglContextLostRecoveryAttempts = 0;
+let webglContextLostRecoveryTimer: number | null = null;
+const WEBGL_RECOVERY_BACKOFF_MS = [400, 1200, 2500] as const;
 let isWin7Ulw = false;
 let active3d = false;
 let privacyActive = false;
@@ -261,11 +267,19 @@ function bindCanvas3dListeners(el: HTMLCanvasElement): void {
         engine.resize();
         engine.start();
       }
-      window.setTimeout(() => {
+      if (webglContextLostRecoveryTimer !== null) {
+        window.clearTimeout(webglContextLostRecoveryTimer);
+        webglContextLostRecoveryTimer = null;
+      }
+      // First recovery attempt after the context came back: a short grace period instead
+      // of the old fixed 300ms (which raced slow driver restores) (#292).
+      webglContextLostRecoveryAttempts = 1;
+      webglContextLostRecoveryTimer = window.setTimeout(() => {
+        webglContextLostRecoveryTimer = null;
         if (wants3DNow() && !engine3d && !loading3dPromise) {
           activateRenderEngine();
         }
-      }, 300);
+      }, WEBGL_RECOVERY_BACKOFF_MS[0]);
     }
   });
 }
@@ -433,6 +447,11 @@ function activateRenderEngine(): void {
           throw new Error('WebGL context lost immediately after creation');
         }
         engine3d = created;
+        webglContextLostRecoveryAttempts = 0;
+        if (webglContextLostRecoveryTimer !== null) {
+          window.clearTimeout(webglContextLostRecoveryTimer);
+          webglContextLostRecoveryTimer = null;
+        }
         engine3d.onDeepSleep = () => {
           void invoke('trim_idle_memory').catch(() => {});
         };
@@ -440,11 +459,33 @@ function activateRenderEngine(): void {
       })
       .catch((err) => {
         console.warn('3D WebGL unavailable, keeping 2D mode:', err);
-        webgl3dUnavailable = true;
         active3d = false;
         replaceCanvas3d();
         canvas3d.classList.add('hidden');
         canvas.classList.remove('hidden');
+        // During transient post-`webglcontextlost` recovery (#292), keep rendering 2D
+        // temporarily and retry with backoff BEFORE persisting a fallback out of 3D.
+        if (
+          webglContextLostRecoveryAttempts > 0 &&
+          webglContextLostRecoveryAttempts < WEBGL_RECOVERY_BACKOFF_MS.length
+        ) {
+          const delayMs = WEBGL_RECOVERY_BACKOFF_MS[webglContextLostRecoveryAttempts];
+          webglContextLostRecoveryAttempts += 1;
+          if (webglContextLostRecoveryTimer !== null) {
+            window.clearTimeout(webglContextLostRecoveryTimer);
+          }
+          webglContextLostRecoveryTimer = window.setTimeout(() => {
+            webglContextLostRecoveryTimer = null;
+            if (wants3DNow() && !engine3d && !loading3dPromise) {
+              activateRenderEngine();
+            }
+          }, delayMs);
+          engine.resize();
+          engine.start();
+          return;
+        }
+        webglContextLostRecoveryAttempts = 0;
+        webgl3dUnavailable = true;
         engine.resize();
         engine.start();
       })
@@ -838,6 +879,11 @@ async function confirmTailPicker(): Promise<void> {
 async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
   if (patch.renderMode === '3d') {
     webgl3dUnavailable = false;
+    webglContextLostRecoveryAttempts = 0;
+    if (webglContextLostRecoveryTimer !== null) {
+      window.clearTimeout(webglContextLostRecoveryTimer);
+      webglContextLostRecoveryTimer = null;
+    }
   }
   const seq = ++settingsPatchSeq;
   settings = { ...settings, ...patch };
@@ -1287,6 +1333,11 @@ async function bootstrap(): Promise<void> {
     settings = ev.payload;
     if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
       webgl3dUnavailable = false;
+      webglContextLostRecoveryAttempts = 0;
+      if (webglContextLostRecoveryTimer !== null) {
+        window.clearTimeout(webglContextLostRecoveryTimer);
+        webglContextLostRecoveryTimer = null;
+      }
     }
     lastKnownLockState = settings.clickThroughLocked;
     syncMenuUI();

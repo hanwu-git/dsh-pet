@@ -4,6 +4,30 @@
 
 ## 功能
 
+### 气泡文案简化与版本管理教训（2.2.1）
+
+- **完成/失败气泡回到固定短文案**：完成气泡不再拼接 usage 后缀（「执行完成（入 X · 出 Y · 缓存 Z tok）」在 300px 窗口的单行药丸里必然被截断成「执行完成（入 …」，观感破碎），失败气泡不再嵌入 `detail.message`（错误详情本就完整进入 DSH 会话与宿主日志，气泡只做轻提醒）。`usageSuffix/formatUsage` 已删；`usageBySession` 累计保留——数据没丢，只是不再往气泡上放。设计定调：**桌宠气泡是状态灯，不是信息板**。
+- **两行气泡实验结论（留档）**：五轮构建验证了在 300px 宠物窗口里做两行自适应气泡的三条死路——① 纯 CSS `-webkit-line-clamp`（需要 `display:-webkit-box`）会让 flex 容器的内蕴宽度计算被 min-content 污染：长药丸塌缩成短条、短药丸折成两行，无论 span 用 `flex:1` 还是 `flex:0 1 auto` 都无法同时救两端；② `width:max-content` 能救宽度但救不了钳制，二者不可兼得；③ JS 测量截断（Range 数行 + 二分找前缀）机制上可行，但维护成本与收益不成比例，随整体回退放弃。若未来再做，正确方向是结构化双行（桥接拆主/副行字段、独立 span 各自单行渲染），而不是让单个文本节点折行。
+- **插件 JS 更新必须热重载**：引擎 exe 部署流程完善，但 pet-service.js/pet-bridge.js 是宿主进程加载的——改完文件不重启宿主（或 plugin_manager 停用→启用对应条目）就看到旧代码行为，2.2.1 收尾时「执行完成（入 …」残留正是这个原因。dsh-pet 的宿主条目 id：`include:border-collie-pet`，set_plugin false→true 即热重载，宠物进程与 DSH 会话都不受影响。
+
+### 桥接状态语义与安全加固（2.2.0 新增）
+
+插件桥接层（宿主 ↔ 内嵌引擎）：
+
+- **思考中气泡**：新增 `thinkingStart` 桥接事件——Agent 开始输出思考时猫冒「思考中…」气泡（`status:"thinking"`、`ttlMs:0` 常驻），随后被 runningStart/runningEnd 事件覆盖；宿主以 `lastPhaseSent` 对重复阶段事件去重。
+- **token 用量统计**：usage 事件按会话累计输入/输出/缓存 token（2.2.1 起仅作数据留存，不再拼入完成气泡）。
+- **多会话文案**：≥2 个任务并发时，运行中文案升级为「N 个任务运行中 · 思考中…／任务执行中…」。
+- **fail 抑制窗口沿用 10s**：`agent/error` 先于 `agent/status=idle` 到达时，「执行失败」不被 idle 转出的「执行完成」覆盖。
+- **引擎版本 badge**：设置页「内嵌猫联动」区新增「引擎 vX」（仅 kurocat 形态显示），版本号读自引擎 `tauri.conf.json`，随 `status` RPC 下发；`VENDOR-NOTICE.md` 上游标注勘误为 qianyiai/KuroCat。
+
+引擎侧 backport（对照上游 v5.1.7/v5.1.8/v5.2.5 单体 release，cherry-pick 式摘取，未整体跟随上游）：
+
+- **HTTP 请求门加固（上游 #163）**：`/hook`、`/agent/event`、`/mcp`、`/health` 走严格校验——`parse_loopback_authority` 要求 Host 为 loopback 且端口匹配、Origin 必须缺席、`Sec-Fetch-Site=none`，封死 DNS rebinding 与浏览器跨站打点两条攻击面；`/dsh/*` 走宽松门 `validate_dsh_route_headers`（额外放行 `tauri.localhost` Origin——宠物 webview 气泡点击的 fetch 自带 WebView2 Origin，严格门会误杀自身的气泡跳转功能，此为 dsh-pet 适配点）。其余加固：请求行/头 8KB 有界读取（`read_line_bounded`）、头数上限 64、并发连接上限 64（`McpConnGuard`）、chunked 尺寸行/尾行有界化、POST 必须 `application/json`（415）。
+- **hook CLI stdout 应答安全化（上游 #153）**：进程式 hook 探测的应答不再原样透传 AI 客户端的输出（此前 Antigravity 遗留 PreToolUse 输出可让后续工具调用被静默放行，且无界读取可卡死探测进程）——现固定为 `hook_cli_stdout_reply` 安全应答：PreToolUse→`{"decision":"ask"}`（绝不 allow）、Cursor `beforeSubmitPrompt`→`{"continue":true}`、其余 `{}`；`get_agent_hooks_config` 生成的 hooks 配置同步移除 PreToolUse 事件（Antigravity 保留 PostToolUse 事后事件）。上游 600 行配置自动清理代码未搬——dsh-pet 从不写用户配置文件。
+- **WebGL 上下文丢失恢复（上游 #292）**：3D 引擎 context lost 后按 400/1200/2500ms 退避自动重建渲染引擎，重试耗尽才降级 2D 并置不可用标志——瞬时休眠唤醒/驱动重置不再把用户永久踢到 2D；`applySettingsPatch` 与 `dshpet-settings` 监听在 3D 模式切换时同步复位退避状态。
+
+验证：引擎 61 个单元测试全绿（新增 9 个覆盖上述三点；`privacy::tests::windows_password_detector_*` 为上游遗留交互式测试，无人值守环境跳过）；桥接层 mock `/hook` 自检通过；新引擎（27430 端口）冒烟——`/health` 带 loopback Host=200，无 Host／伪造 Host／外域 Origin=403，`/hook` 合法 JSON 无 Origin=200（`{"dispatched":..,"ok":true}`），浏览器头=403，`text/plain`=415。
+
 ### 每事件气泡配置（2.1.1 新增）
 
 - 设置 → 桌面宠物 → 内嵌猫联动，新增**每个事件的配置表**：💻执行中 / ✅执行完成 / ❌执行失败 / ⏳等你确认，各自可设置「停留时长（秒，0 = 常驻直到点击关闭）」与「呼起 DSH」勾选。

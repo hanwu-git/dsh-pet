@@ -14,6 +14,193 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const SERVER_NAME: &str = "dshpet";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// ---------------------------------------------------------------------------
+// Loopback HTTP hardening (backport of upstream v5.1.8 #163, dsh-pet adaptation):
+// - Host must be a strict loopback authority on the bound port (DNS-rebinding defense).
+// - Hook/MCP routes reject browser Origin entirely (their callers are Node processes,
+//   CLIs and MCP clients, which never send one); this kills cross-port localhost web
+//   attacks and all CSRF from web pages.
+// - /dsh/* keeps a relaxed variant: the pet webview legitimately POSTs /dsh/navigate with
+//   a WebView2 Origin (tauri.localhost), so loopback-on-bound-port and tauri.localhost
+//   origins are accepted there instead of requiring Origin absence.
+// - Bounded header lines, header-count cap and a concurrent-connection cap blunt
+//   malformed-request memory/thread exhaustion.
+// ---------------------------------------------------------------------------
+const MAX_HTTP_HEADER_COUNT: usize = 64;
+const MAX_HTTP_LINE_BYTES: usize = 8 * 1024;
+const MAX_CONCURRENT_MCP_CONNS: usize = 64;
+
+static ACTIVE_MCP_CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct McpConnGuard;
+
+impl Drop for McpConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_MCP_CONNS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Reads a single `\n`-terminated HTTP line capped at `max_bytes` to prevent unbounded
+/// header-line memory exhaustion from malformed or malicious local requests.
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, &'static str> {
+    let mut raw = Vec::new();
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let n = limited.read_until(b'\n', &mut raw).map_err(|_| "io")?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if raw.len() > max_bytes {
+        return Err("line_too_long");
+    }
+    Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+}
+
+/// Strictly parses a loopback `Host` / URL authority (`127.0.0.1`, `localhost`, or `[::1]`)
+/// with an optional numeric port (`1..=65535`). Rejects userinfo (`@`), whitespace, paths,
+/// control characters, look-alike hosts, and non-numeric port suffixes.
+/// (Backported verbatim from upstream v5.1.8 `parse_loopback_authority`.)
+fn parse_loopback_authority(authority: &str) -> Option<(String, Option<u16>)> {
+    let s = authority.trim();
+    if s.is_empty()
+        || s.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
+        return None;
+    }
+
+    let (host, port_str_opt) = if let Some(rest) = s.strip_prefix('[') {
+        let (h, after) = rest.split_once(']')?;
+        if after.is_empty() {
+            (h, None)
+        } else if let Some(p) = after.strip_prefix(':') {
+            (h, Some(p))
+        } else {
+            return None;
+        }
+    } else if let Some((h, p)) = s.split_once(':') {
+        // Reject multiple colons on non-bracketed hosts.
+        if p.contains(':') {
+            return None;
+        }
+        (h, Some(p))
+    } else {
+        (s, None)
+    };
+
+    let canonical_host = match host.to_ascii_lowercase().as_str() {
+        "127.0.0.1" => "127.0.0.1".to_string(),
+        "localhost" => "localhost".to_string(),
+        "::1" => "::1".to_string(),
+        _ => return None,
+    };
+
+    let port = match port_str_opt {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            Some(parsed)
+        }
+    };
+
+    Some((canonical_host, port))
+}
+
+/// Strict gate for Hook/MCP routes (backport of upstream `validate_mcp_request_headers`):
+/// - `Host` MUST be a loopback authority on `bound_port` (blocks DNS rebinding).
+/// - `Origin` MUST be absent (hook/MCP callers are never browsers).
+/// - `Sec-Fetch-Site`, if present, MUST be `"none"`.
+fn validate_mcp_request_headers(
+    bound_port: u16,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let Some((_, Some(host_port))) = parse_loopback_authority(h) else {
+        return false;
+    };
+    if host_port != bound_port {
+        return false;
+    }
+    if origin.is_some() {
+        return false;
+    }
+    if let Some(sfs) = sec_fetch_site {
+        if !sfs.trim().eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Relaxed gate for the plugin-coordination routes (`/dsh/navigate`, `/dsh/pending-nav`):
+/// - `Host` MUST be a loopback authority on `bound_port` (DNS-rebinding defense, same as
+///   the strict gate).
+/// - `Origin`, if present, MUST be either a loopback origin on `bound_port` or the Tauri
+///   WebView2 origin (`tauri.localhost`) — the pet window legitimately posts navigations.
+/// - `Sec-Fetch-Site`, if present, MUST be `"same-origin"` or `"none"`.
+fn validate_dsh_route_headers(
+    bound_port: u16,
+    host: Option<&str>,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let Some((_, Some(host_port))) = parse_loopback_authority(h) else {
+        return false;
+    };
+    if host_port != bound_port {
+        return false;
+    }
+    if let Some(o) = origin {
+        let o = o.trim();
+        let authority = o
+            .strip_prefix("http://")
+            .or_else(|| o.strip_prefix("https://"))
+            .unwrap_or(o);
+        let loopback_ok = parse_loopback_authority(authority)
+            .map(|(_, p)| p == Some(bound_port))
+            .unwrap_or(false);
+        let tauri_ok = authority
+            .split(':')
+            .next()
+            .map(|h| h.eq_ignore_ascii_case("tauri.localhost"))
+            .unwrap_or(false);
+        if !loopback_ok && !tauri_ok {
+            return false;
+        }
+    }
+    if let Some(sfs) = sec_fetch_site {
+        let s = sfs.trim();
+        if !s.eq_ignore_ascii_case("same-origin") && !s.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    true
+}
+
+/// `Content-Type` must be JSON (or absent for empty bodies) on POST routes.
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    let Some(raw) = content_type else {
+        return true;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.is_empty() || media_type.eq_ignore_ascii_case("application/json")
+}
+
 /// Session id queued by a bubble click (POST /dsh/navigate), consumed by the DSH plugin via
 /// GET /dsh/pending-nav. One slot, latest wins — matches "the last thing you clicked".
 static PENDING_NAV: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -521,7 +708,9 @@ fn post_loopback_json(port: u16, path: &str, payload: &Value) -> bool {
 }
 
 /// CLI entrypoint for `DSH Pet --hook` used by Antigravity, Claude Code, WorkBuddy, and Codex hooks.
-/// Never blocks, never slows down the AI host (<=250ms timeout), and always outputs `{}` on stdout.
+/// Never blocks, never slows down the AI host (<=250ms timeout). Stdout follows the upstream
+/// v5.1.7 #153 deadlock-safe reply contract (see `hook_cli_stdout_reply`): `{}` for normal
+/// notifications, targeted unblock replies for legacy blocking-hook probes.
 pub fn run_hook_cli(args: &[String]) {
     let mut source_hint: Option<String> = None;
     let mut event_hint: Option<String> = None;
@@ -582,9 +771,43 @@ pub fn run_hook_cli(args: &[String]) {
         }
     }
 
+    // v5.1.7 #153 backport: reply contract for legacy blocking hooks (upstream
+    // `hook_cli_stdout_reply`, dsh-pet naming). Generated configs no longer register
+    // blocking PreToolUse/beforeSubmitPrompt hooks, but older project-level configs may
+    // still invoke us that way — without these replies the AI host deadlocks.
+    let reply = hook_cli_stdout_reply(source_hint.as_deref(), &raw_payload);
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{{}}");
+    let _ = writeln!(out, "{}", reply);
     let _ = out.flush();
+}
+
+/// Deadlock-safe stdout replies for legacy blocking hooks (upstream v5.1.7 #153).
+/// - Antigravity legacy `.agents/hooks.json` `PreToolUse`: fail-closed hosts treat `{}` as
+///   an implicit allow or wedge; answering `"decision":"ask"` breaks the deadlock and tells
+///   the user to remove the legacy hook. Never emits `"allow"` — host security confirmation
+///   prompts are never bypassed.
+/// - Cursor legacy `beforeSubmitPrompt`: `{"continue":true}` unblocks submission.
+/// - Everything else: `{}` (pure notification, host proceeds).
+fn hook_cli_stdout_reply(source_hint: Option<&str>, payload: &Value) -> &'static str {
+    let is_antigravity = source_hint
+        .map(|s| s.eq_ignore_ascii_case("antigravity"))
+        .unwrap_or(false);
+    let agy_event = payload.get("hookEventName").and_then(|v| v.as_str());
+    if agy_event == Some("PreToolUse")
+        && (is_antigravity || (source_hint.is_none() && payload.get("toolCall").is_some()))
+    {
+        return r#"{"decision":"ask","reason":"DSH Pet: legacy PreToolUse hook detected. Please remove PreToolUse from hooks.json (DSH Pet will not auto-allow tools)."}"#;
+    }
+
+    let is_cursor = source_hint
+        .map(|s| s.eq_ignore_ascii_case("cursor"))
+        .unwrap_or(false);
+    let snake_event = payload.get("hook_event_name").and_then(|v| v.as_str());
+    if is_cursor && snake_event == Some("beforeSubmitPrompt") {
+        return r#"{"continue":true}"#;
+    }
+
+    "{}"
 }
 
 fn cat_skin_properties_schema() -> Value {
@@ -1304,7 +1527,7 @@ pub fn start_http_mcp_server<F, G, C>(
             let agent_cb = on_agent_event.clone();
             let click_cb = on_click.clone();
             std::thread::spawn(move || {
-                handle_http_conn(stream, &flag, &*notify, &*agent_cb, &*click_cb);
+                handle_http_conn(stream, port, &flag, &*notify, &*agent_cb, &*click_cb);
             });
         }
     });
@@ -1336,18 +1559,21 @@ fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str,
 fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        if reader.read_line(&mut size_line).map_err(|_| "io")? == 0 {
-            return Err("eof");
-        }
+        // Bounded size lines (upstream #163): a huge or endless "chunk size" line is a
+        // malformed request, not something to buffer.
+        let size_line = read_line_bounded(reader, MAX_HTTP_LINE_BYTES)
+            .map_err(|_| "bad_chunk")?
+            .ok_or("eof")?;
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex_part, 16).map_err(|_| "bad_chunk")?;
         if chunk_len == 0 {
-            // Drain trailing CRLF / optional trailer headers
-            loop {
-                let mut trailer = String::new();
-                if reader.read_line(&mut trailer).unwrap_or(0) == 0 || trailer.trim().is_empty() {
-                    break;
+            // Drain trailing CRLF / optional trailer headers — bounded count and line
+            // length so a malicious trailer flood can neither wedge nor grow memory.
+            for _ in 0..MAX_HTTP_HEADER_COUNT {
+                let trailer = read_line_bounded(reader, MAX_HTTP_LINE_BYTES).unwrap_or(None);
+                match trailer {
+                    Some(t) if !t.trim().is_empty() => continue,
+                    _ => break,
                 }
             }
             return Ok(out);
@@ -1386,19 +1612,38 @@ fn read_http_body<R: BufRead>(
 
 fn handle_http_conn(
     mut stream: TcpStream,
+    port: u16,
     enabled: &AtomicBool,
     on_change: &dyn Fn(),
     on_agent_event: &dyn Fn(AgentCompanionEvent),
     on_click: &dyn Fn(),
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    // Concurrent-connection cap: blunt thread/memory exhaustion from held-open sockets
+    // (backport of upstream #163's MAX_CONCURRENT_MCP_CONNS guard).
+    if ACTIVE_MCP_CONNS.fetch_add(1, Ordering::Relaxed) >= MAX_CONCURRENT_MCP_CONNS {
+        ACTIVE_MCP_CONNS.fetch_sub(1, Ordering::Relaxed);
+        write_http_response(
+            &mut stream,
+            "503 Service Unavailable",
+            "application/json",
+            r#"{"error":"too many concurrent connections"}"#,
+        );
+        return;
+    }
+    let _conn_guard = McpConnGuard;
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+    // Bounded reads everywhere: a header line longer than MAX_HTTP_LINE_BYTES is a
+    // malformed/malicious request, not something to buffer (upstream #163).
+    let request_line = match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+        Ok(Some(l)) => l,
+        _ => return,
+    };
+    if request_line.is_empty() {
         return;
     }
     let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
@@ -1411,20 +1656,44 @@ fn handle_http_conn(
 
     let mut content_length: usize = 0;
     let mut is_chunked = false;
+    let mut host_header: Option<String> = None;
+    let mut origin_header: Option<String> = None;
+    let mut sec_fetch_site_header: Option<String> = None;
+    let mut content_type_header: Option<String> = None;
+    let mut header_count: usize = 0;
     loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header).is_err() {
+        if header_count >= MAX_HTTP_HEADER_COUNT {
+            write_http_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "application/json",
+                r#"{"error":"too many header lines"}"#,
+            );
             return;
         }
+        header_count += 1;
+        let header = match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+            Ok(Some(h)) => h,
+            _ => return,
+        };
         let trimmed = header.trim();
         if trimmed.is_empty() {
             break;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
+            let v_trim = v.trim();
+            if k.eq_ignore_ascii_case("host") {
+                host_header = Some(v_trim.to_string());
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin_header = Some(v_trim.to_string());
+            } else if k.eq_ignore_ascii_case("sec-fetch-site") {
+                sec_fetch_site_header = Some(v_trim.to_string());
+            } else if k.eq_ignore_ascii_case("content-type") {
+                content_type_header = Some(v_trim.to_string());
+            } else if k.eq_ignore_ascii_case("content-length") {
+                content_length = v_trim.parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
+                && v_trim.to_ascii_lowercase().contains("chunked")
             {
                 is_chunked = true;
             }
@@ -1436,12 +1705,52 @@ fn handle_http_conn(
         return;
     }
 
+    // Route-classed request validation (backport of upstream #163):
+    // strict for hook/MCP/health (non-browser callers only), relaxed for /dsh/* (the pet
+    // webview posts navigations with a WebView2 Origin). Everything else 404s below anyway.
+    let dsh_route = path == "/dsh/navigate" || path == "/dsh/pending-nav";
+    let headers_ok = if dsh_route {
+        validate_dsh_route_headers(
+            port,
+            host_header.as_deref(),
+            origin_header.as_deref(),
+            sec_fetch_site_header.as_deref(),
+        )
+    } else {
+        validate_mcp_request_headers(
+            port,
+            host_header.as_deref(),
+            origin_header.as_deref(),
+            sec_fetch_site_header.as_deref(),
+        )
+    };
+    if !headers_ok {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            r#"{"error":"forbidden: invalid request headers"}"#,
+        );
+        return;
+    }
+
     if !enabled.load(Ordering::Relaxed) {
         write_http_response(
             &mut stream,
             "403 Forbidden",
             "application/json; charset=utf-8",
             r#"{"error":"MCP server is disabled in DSH Pet settings"}"#,
+        );
+        return;
+    }
+
+    // POST bodies must claim JSON (absent Content-Type tolerated — curl sends none for -d).
+    if method == "POST" && !is_json_content_type(content_type_header.as_deref()) {
+        write_http_response(
+            &mut stream,
+            "415 Unsupported Media Type",
+            "application/json",
+            r#"{"error":"Content-Type must be application/json"}"#,
         );
         return;
     }
@@ -1753,5 +2062,129 @@ mod tests {
             .filter_map(|v| v.as_str())
             .collect();
         assert_eq!(chroma_enum, vec!["blue", "green", "magenta"]);
+    }
+
+    // ---- Loopback hardening (upstream #163 backport) ----
+
+    #[test]
+    fn parse_loopback_authority_accepts_loopback_only() {
+        assert_eq!(
+            parse_loopback_authority("127.0.0.1:27430"),
+            Some(("127.0.0.1".to_string(), Some(27430)))
+        );
+        assert_eq!(
+            parse_loopback_authority("LOCALHOST:27430"),
+            Some(("localhost".to_string(), Some(27430)))
+        );
+        assert_eq!(
+            parse_loopback_authority("[::1]:27430"),
+            Some(("::1".to_string(), Some(27430)))
+        );
+        assert_eq!(
+            parse_loopback_authority("127.0.0.1"),
+            Some(("127.0.0.1".to_string(), None))
+        );
+        assert_eq!(parse_loopback_authority("example.com:27430"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:80@evil.example"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1@evil.example"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1/ path"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:0"), None);
+        assert_eq!(parse_loopback_authority("127.0.0.1:abc"), None);
+        assert_eq!(parse_loopback_authority(""), None);
+    }
+
+    #[test]
+    fn hook_and_mcp_routes_reject_browser_headers() {
+        let strict = |host: Option<&str>, origin: Option<&str>, sfs: Option<&str>| {
+            validate_mcp_request_headers(27430, host, origin, sfs)
+        };
+        assert!(strict(Some("127.0.0.1:27430"), None, None));
+        assert!(strict(Some("localhost:27430"), None, Some("none")));
+        // Browser traffic carries Origin (web-page CSRF, cross-port localhost): reject.
+        assert!(!strict(Some("127.0.0.1:27430"), Some("http://127.0.0.1:5173"), None));
+        assert!(!strict(Some("127.0.0.1:27430"), Some("null"), None));
+        // Wrong port = DNS rebinding attempt: reject.
+        assert!(!strict(Some("127.0.0.1:1234"), None, None));
+        assert!(!strict(Some("example.com:27430"), None, None));
+        assert!(!strict(None, None, None));
+        // Any Sec-Fetch-Site other than "none" means a browser drove the request.
+        assert!(!strict(Some("127.0.0.1:27430"), None, Some("same-origin")));
+    }
+
+    #[test]
+    fn dsh_routes_allow_webview_but_not_foreign_web_pages() {
+        let relaxed = |host: Option<&str>, origin: Option<&str>, sfs: Option<&str>| {
+            validate_dsh_route_headers(27430, host, origin, sfs)
+        };
+        // The pet webview itself (no Origin header case — plain loopback callers).
+        assert!(relaxed(Some("127.0.0.1:27430"), None, None));
+        // WebView2's Tauri origin — this is OUR window posting bubble-click navigations.
+        assert!(relaxed(
+            Some("127.0.0.1:27430"),
+            Some("http://tauri.localhost"),
+            Some("same-origin")
+        ));
+        assert!(relaxed(
+            Some("127.0.0.1:27430"),
+            Some("https://tauri.localhost"),
+            None
+        ));
+        // Cross-port loopback web page: reject.
+        assert!(!relaxed(
+            Some("127.0.0.1:27430"),
+            Some("http://127.0.0.1:5173"),
+            None
+        ));
+        // Foreign web page origin: reject.
+        assert!(!relaxed(
+            Some("127.0.0.1:27430"),
+            Some("https://evil.example"),
+            None
+        ));
+        // DNS rebinding / missing Host: reject.
+        assert!(!relaxed(Some("127.0.0.1:1234"), None, None));
+        assert!(!relaxed(None, None, None));
+        // Web-page-driven Sec-Fetch-Site: reject.
+        assert!(!relaxed(
+            Some("127.0.0.1:27430"),
+            Some("http://tauri.localhost"),
+            Some("cross-site")
+        ));
+    }
+
+    #[test]
+    fn json_content_type_gate() {
+        assert!(is_json_content_type(None));
+        assert!(is_json_content_type(Some("application/json")));
+        assert!(is_json_content_type(Some("application/json; charset=utf-8")));
+        assert!(!is_json_content_type(Some("text/plain")));
+        assert!(!is_json_content_type(Some("application/x-www-form-urlencoded")));
+    }
+
+    #[test]
+    fn hook_cli_stdout_deadlock_replies() {
+        // Legacy Antigravity PreToolUse probe → decision ask, never allow (#153).
+        let agy = json!({"hookEventName": "PreToolUse", "toolCall": {"name": "Bash"}});
+        let reply = hook_cli_stdout_reply(Some("Antigravity"), &agy);
+        assert!(reply.contains("\"decision\":\"ask\""));
+        // The decision VALUE must never be "allow" (host security prompts are never
+        // bypassed). Checking the quoted form avoids matching prose like "auto-allow".
+        assert!(!reply.contains("\"decision\":\"allow\""));
+        // Bare payload with no source but a toolCall field → same treatment.
+        assert!(hook_cli_stdout_reply(None, &agy).contains("ask"));
+        // Cursor legacy beforeSubmitPrompt probe → explicit continue (#153).
+        let cursor = json!({"hook_event_name": "beforeSubmitPrompt"});
+        assert_eq!(
+            hook_cli_stdout_reply(Some("Cursor"), &cursor),
+            r#"{"continue":true}"#
+        );
+        // Normal status notifications stay pure: {} (host proceeds immediately).
+        let plain = json!({"status": "working"});
+        assert_eq!(hook_cli_stdout_reply(Some("Claude"), &plain), "{}");
+        // Antigravity post-event (non-blocking) → {}.
+        let agy_post = json!({"hookEventName": "PostToolUse", "toolCall": {"name": "Bash"}});
+        assert_eq!(hook_cli_stdout_reply(Some("Antigravity"), &agy_post), "{}");
+        // Antigravity PreToolUse from an explicit non-Antigravity source → {} (not ours).
+        assert_eq!(hook_cli_stdout_reply(Some("Claude"), &agy), "{}");
     }
 }
