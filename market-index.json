@@ -67,6 +67,18 @@
       },
       "versions": [
         {
+          "version": "2.2.1",
+          "publishTimestamp": 1797471400,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/hanwu-git/dsh-pet",
+            "commit": "ef924ab37c8a388cce1a731bf4f859c47c247e17"
+          },
+          "engines": {
+            "dsh": ">=0.2.0"
+          }
+        },
+        {
           "version": "2.1.2",
           "publishTimestamp": 1797154000,
           "source": {
