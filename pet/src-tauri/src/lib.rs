@@ -664,7 +664,14 @@ pub struct AppState {
 /// otherwise Windows WebView2 rejects creating the 2nd ("menu") window with HRESULT 0x8007139F.
 const WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --disable-background-networking --disable-sync --disable-extensions --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints --js-flags=--max-old-space-size=96";
 
-const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 25;
+// Menu window reclaim window: 0 = destroy the hidden menu window immediately on close,
+// reclaiming its WebView2 renderer process (~35-55 MB) at once instead of after an idle
+// grace period. The guard checks in schedule_side_menu_idle_destroy (menu_open /
+// menu_creating / menu_close_gen) still protect a concurrent reopen: re-opening the menu
+// bumps menu_close_gen and sets menu_open before this callback runs, so the destroy is
+// skipped and the still-alive window is reused — reopen is instant whenever the destroy
+// has not fired yet, and only pays a fresh window creation when it already fired.
+const SIDE_MENU_IDLE_DESTROY_SECS: u64 = 0;
 
 fn schedule_side_menu_idle_destroy(app: AppHandle) {
     let gen = app
@@ -682,8 +689,9 @@ fn schedule_side_menu_idle_destroy(app: AppHandle) {
             return;
         }
         if let Some(menu_win) = app.get_webview_window("menu") {
-            // Fully destroy the hidden 2nd WebView2 renderer process after idle grace period
-            // to reclaim ~35-55 MB RAM while keeping rapid reopen instant inside the window.
+            // Destroy the hidden 2nd WebView2 renderer process to reclaim ~35-55 MB RAM
+            // immediately on close. Any reopen that happened before this callback is
+            // protected by the menu_open / menu_creating / menu_close_gen guards above.
             let _ = menu_win.destroy();
         }
     });
