@@ -4,6 +4,11 @@
 
 ## 功能
 
+### 进程与内存优化（2.3.0 新增）
+
+- **菜单窗口即时回收**：`lib.rs` 的 `SIDE_MENU_IDLE_DESTROY_SECS` 由 25 改为 0——菜单（设置面板）窗口关闭后立即销毁其隐藏的 WebView2 窗口，不再等 25 秒空闲宽限期才回收（每个隐藏菜单窗口对应约 35–55 MB 的渲染进程内存）。`schedule_side_menu_idle_destroy` 的 `menu_open / menu_creating / menu_close_gen` 守卫不变：关闭回调触发前若菜单已被重开，销毁会被跳过并复用仍存活的窗口，重开依旧即时，只有销毁已发生后才走新窗口创建。
+- **崩溃转储进程（crashpad-handler）无法关闭（调研结论，留档）**：宠物自身没有任何崩溃上报/收集机制，WebView2 的 crashpad-handler 进程（约 3 MB）纯属冗余，但**该进程无法通过任何开关移除**，属 WebView2 平台限制。实测验证：`--disable-crash-reporter` 与 Chromium 真正控制 crashpad 启动的 `--disable-breakpad` 都已确认传入浏览器进程命令行（`Get-CimInstance Win32_Process` 核对），crashpad-handler 照常启动；WebView2 官方无 API 级开关——`IsCustomCrashReportingEnabled` 只控制是否把转储上传微软、不控制进程是否启动（见 [WebView2Feedback #4966](https://github.com/MicrosoftEdge/WebView2Feedback/issues/4966)），[#2445](https://github.com/MicrosoftEdge/WebView2Feedback/issues/2445) 也明确 WebView2 故意在用户数据目录保留崩溃转储供宿主应用自行收集。事后强杀该进程 8 秒内不复活，但按进程名强杀过于脆弱（依赖运行时行为、可能误伤、崩溃场景下行为未知），未采用。结论：放弃移除，保持默认。
+
 ### 气泡文案简化与版本管理教训（2.2.1）
 
 - **完成/失败气泡回到固定短文案**：完成气泡不再拼接 usage 后缀（「执行完成（入 X · 出 Y · 缓存 Z tok）」在 300px 窗口的单行药丸里必然被截断成「执行完成（入 …」，观感破碎），失败气泡不再嵌入 `detail.message`（错误详情本就完整进入 DSH 会话与宿主日志，气泡只做轻提醒）。`usageSuffix/formatUsage` 已删；`usageBySession` 累计保留——数据没丢，只是不再往气泡上放。设计定调：**桌宠气泡是状态灯，不是信息板**。
