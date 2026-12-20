@@ -19,29 +19,6 @@
       <button class="update-toast-close" id="btn-toast-close" type="button" data-i18n-title="menu.close_title" title="关闭">×</button>
     </div>
 
-    <div id="tail-picker-bar" class="tail-picker-bar hidden" role="dialog" aria-label="Custom Tail Keys">
-      <button
-        class="tail-picker-close"
-        id="btn-tail-cancel"
-        type="button"
-        aria-label="Close"
-        data-i18n-title="menu.close_title"
-        title="关闭"
-      ></button>
-      <div class="tail-picker-top">
-        <span class="tail-picker-title" id="tail-picker-title">🐾 点击键盘勾选尾巴按键（已选 4 键）</span>
-        <button class="tail-picker-done" id="btn-tail-done" data-i18n="toast.tail_picker_done" type="button">完成</button>
-      </div>
-      <div class="tail-picker-actions">
-        <div class="tail-picker-presets">
-          <button class="tail-preset-btn" data-tailpreset="office" type="button" aria-pressed="false">Enter / Space</button>
-          <button class="tail-preset-btn" data-tailpreset="rightFn" type="button" aria-pressed="false">Arrows / Num</button>
-          <button class="tail-preset-btn" data-tailpreset="edgeMods" type="button" aria-pressed="false">Edge Keys</button>
-        </div>
-        <button class="tail-preset-btn danger" data-tailpreset="clear" data-i18n="toast.tail_picker_clear" type="button">清空</button>
-      </div>
-    </div>
-
     <div id="context-menu" class="context-menu hidden">
       <div class="menu-header" id="menu-header">🐈‍⬛ DSH Pet 小黑猫</div>
       <div class="menu-scale-row">
@@ -52,39 +29,10 @@
           <button class="breed-pill" data-breed="dafeiyu">🐳 大肥鱼</button>
         </div>
       </div>
-      <div class="menu-scale-row" id="render-mode-row">
-        <span class="menu-scale-label" data-i18n="menu.render_mode_label">视觉模式（可选 3D / 2D）</span>
-        <div class="kb-pills">
-          <button class="kb-pill active" data-rendermode="3d" data-i18n="menu.render_3d" type="button">✨ 3D 立体</button>
-          <button class="kb-pill" data-rendermode="2d" data-i18n="menu.render_2d" type="button">🎨 2D 经典</button>
-        </div>
-      </div>
-      <div class="menu-scale-row" id="collar-row">
-        <span class="menu-scale-label" data-i18n="menu.collar_label">3D 项圈铃铛</span>
-        <div class="collar-pills">
-          <button class="kb-pill active" data-collar="none" data-i18n="menu.collar_none" type="button">无</button>
-          <button class="kb-pill" data-collar="red" data-i18n="menu.collar_red" type="button">红</button>
-          <button class="kb-pill" data-collar="blue" data-i18n="menu.collar_blue" type="button">蓝</button>
-          <button class="kb-pill" data-collar="pink" data-i18n="menu.collar_pink" type="button">粉</button>
-          <button class="kb-pill" data-collar="green" data-i18n="menu.collar_green" type="button">绿</button>
-        </div>
-      </div>
-      <div class="menu-scale-row" id="headphone-row">
-        <span class="menu-scale-label" data-i18n="menu.headphone_label">电竞耳机</span>
-        <div class="render-mode-pills">
-          <button class="kb-pill active" data-headphonemode="off" data-i18n="menu.headphone_off" type="button">关闭</button>
-          <button class="kb-pill" data-headphonemode="auto" data-i18n="menu.headphone_auto" type="button">🎮 游戏自动</button>
-          <button class="kb-pill" data-headphonemode="on" data-i18n="menu.headphone_on" type="button">🎧 常戴</button>
-        </div>
-      </div>
       <div class="menu-sep"></div>
       <button class="menu-item" data-action="toggle-privacy">
         <span data-i18n="menu.toggle_privacy">输密码自动闭眼防偷窥</span>
         <span class="menu-check" id="chk-privacy">✓</span>
-      </button>
-      <button class="menu-item" data-action="toggle-bubbles">
-        <span data-i18n="menu.toggle_bubbles">悬浮按键气泡</span>
-        <span class="menu-check" id="chk-bubbles">✓</span>
       </button>
       <button class="menu-item" data-action="toggle-lock">
         <span data-i18n="menu.toggle_lock">锁定鼠标穿透（Alt 解锁）</span>
@@ -93,10 +41,6 @@
       <button class="menu-item" data-action="toggle-sound">
         <span data-i18n="menu.toggle_sound">摸头呼噜声</span>
         <span class="menu-check" id="chk-sound">✓</span>
-      </button>
-      <button class="menu-item" data-action="toggle-typing-sound">
-        <span data-i18n="menu.toggle_typing_sound">打字键鼠音效</span>
-        <span class="menu-check" id="chk-typing-sound"></span>
       </button>
       <button class="menu-item" data-action="toggle-top">
         <span data-i18n="menu.toggle_top">始终置顶显示</span>
@@ -120,33 +64,6 @@
         <span class="menu-hint" id="hooks-copy-hint" data-i18n="menu.hooks_hint">写代码提醒</span>
       </button>
       <div class="menu-sep"></div>
-      <div class="menu-scale-row">
-        <span class="menu-scale-label" data-i18n="menu.kb_label">键盘配列与方向</span>
-        <div class="kb-pills">
-          <button class="kb-pill active" data-kblayout="65" data-i18n="menu.kb_65">65% 紧凑</button>
-          <button class="kb-pill" data-kblayout="108" data-i18n="menu.kb_108">108 全尺寸</button>
-        </div>
-        <div class="kb-pills">
-          <button class="kb-pill active" data-kborient="cat" data-i18n="menu.kb_cat">面向猫咪</button>
-          <button class="kb-pill" data-kborient="viewer" data-i18n="menu.kb_viewer">面向观众</button>
-        </div>
-      </div>
-      <div class="menu-scale-row">
-        <div class="scale-header">
-          <span class="menu-scale-label" data-i18n="menu.tail_label">尾巴拍键模式</span>
-          <span class="tail-mode-badge" id="tail-mode-badge">智能第三只手</span>
-        </div>
-        <div class="tail-mode-pills">
-          <button class="kb-pill active" data-tailmode="smart" data-i18n="menu.tail_smart">智能</button>
-          <button class="kb-pill" data-tailmode="custom" data-i18n="menu.tail_custom">自定义</button>
-          <button class="kb-pill" data-tailmode="edge" data-i18n="menu.tail_edge">边缘</button>
-          <button class="kb-pill" data-tailmode="off" data-i18n="menu.tail_off">关闭</button>
-        </div>
-        <button class="tail-pick-trigger" data-action="open-tail-picker" id="btn-open-tail-picker" type="button">
-          <span data-i18n="menu.tail_pick_btn">🐾 在键盘上点选尾巴按键</span>
-          <span class="menu-hint" id="tail-keys-count">4 键</span>
-        </button>
-      </div>
       <div class="menu-scale-row">
         <div class="scale-header">
           <span class="menu-scale-label" data-i18n="menu.scale_label">尺寸缩放</span>

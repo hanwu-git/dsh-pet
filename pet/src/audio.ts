@@ -1,14 +1,8 @@
-import { TYPING_SOUND_WAV_B64, type TypingSoundSlot } from './typingSoundData';
 import { PURR_SOUND_MP3_B64 } from './purrSoundData';
-
-const KEY_DOWN_SLOTS: readonly TypingSoundSlot[] = ['k0', 'k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7'];
-const KEY_UP_SLOTS: readonly TypingSoundSlot[] = ['up0', 'up1', 'up2', 'up3'];
-const ALL_TYPING_SLOTS = Object.keys(TYPING_SOUND_WAV_B64) as TypingSoundSlot[];
 
 class CatAudio {
   private ctx: AudioContext | null = null;
   private enabled = true;
-  private typingSoundEnabled = false;
   private graphReady = false;
   private masterGain: GainNode | null = null;
   private purrFilter: BiquadFilterNode | null = null;
@@ -22,35 +16,11 @@ class CatAudio {
   private currentPurrTone: 'normal' | 'chin' | 'knead' = 'normal';
   private deviceWatcherAttached = false;
   private rebuildTimer: number | null = null;
-  private typingBuffers: Map<TypingSoundSlot, AudioBuffer> | null = null;
-  private typingDecodePromise: Promise<void> | null = null;
-  private typingDecodeFailedCtx: AudioContext | null = null;
-  private keyDownIndex = 0;
-  private keyUpIndex = 0;
-  private spaceIndex = 0;
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
       this.setPurrIntensity(0);
-    }
-  }
-
-  public setTypingSoundEnabled(enabled: boolean): void {
-    const next = Boolean(enabled);
-    if (this.typingSoundEnabled === next) {
-      if (next && !this.typingBuffers && !this.typingDecodePromise) {
-        this.prewarmTypingBuffers();
-      }
-      return;
-    }
-    this.typingSoundEnabled = next;
-    if (next) {
-      this.prewarmTypingBuffers();
-    } else {
-      this.typingBuffers = null;
-      this.typingDecodePromise = null;
-      this.typingDecodeFailedCtx = null;
     }
   }
 
@@ -142,9 +112,6 @@ class CatAudio {
     this.purrDecodePromise = null;
     this.purrDecodeFailedCtx = null;
     this.graphReady = false;
-    this.typingBuffers = null;
-    this.typingDecodePromise = null;
-    this.typingDecodeFailedCtx = null;
     this.ctx = null;
     if (ctx) {
       try {
@@ -173,13 +140,10 @@ class CatAudio {
         // Ignore scheduling errors if audio device vanished again mid-rebuild
       }
     }
-    if (this.typingSoundEnabled) {
-      this.prewarmTypingBuffers();
-    }
   }
 
   private ensureAudioContext(): AudioContext | null {
-    if ((!this.enabled && !this.typingSoundEnabled) || typeof window === 'undefined') return null;
+    if (!this.enabled || typeof window === 'undefined') return null;
     if (this.ctx && (this.ctx.state as string) === 'closed') {
       this.teardownGraph();
     }
@@ -429,14 +393,6 @@ class CatAudio {
     return ctx;
   }
 
-  private getTypingContext(): AudioContext | null {
-    if (!this.typingSoundEnabled) return null;
-    const ctx = this.ensureAudioContext();
-    if (!ctx) return null;
-    if (!Number.isFinite(ctx.currentTime)) return null;
-    return ctx;
-  }
-
   private static base64ToArrayBuffer(b64: string): ArrayBuffer {
     const bin = atob(b64);
     const len = bin.length;
@@ -464,168 +420,6 @@ class CatAudio {
     });
   }
 
-  private prewarmTypingBuffers(): void {
-    if (!this.typingSoundEnabled) return;
-    const ctx = this.ensureAudioContext();
-    if (!ctx) return;
-    if (this.typingBuffers || this.typingDecodePromise || this.typingDecodeFailedCtx === ctx) return;
-
-    const targetCtx = ctx;
-    const decodeTask = (async () => {
-      const decodedMap = new Map<TypingSoundSlot, AudioBuffer>();
-      await Promise.all(
-        ALL_TYPING_SLOTS.map(async (slot) => {
-          if (this.ctx !== targetCtx || !this.typingSoundEnabled) return;
-          try {
-            const ab = CatAudio.base64ToArrayBuffer(TYPING_SOUND_WAV_B64[slot]);
-            const buf = await CatAudio.decodeAudioBuffer(targetCtx, ab);
-            if (this.ctx === targetCtx && this.typingSoundEnabled) {
-              decodedMap.set(slot, buf);
-            }
-          } catch {
-            // Ignore per-slot decode failure on restricted WebView backends
-          }
-        }),
-      );
-      if (this.ctx === targetCtx && this.typingSoundEnabled) {
-        if (decodedMap.size > 0) {
-          this.typingBuffers = decodedMap;
-        } else {
-          this.typingDecodeFailedCtx = targetCtx;
-        }
-      }
-    })()
-      .catch(() => {})
-      .finally(() => {
-        if (this.typingDecodePromise === decodeTask) {
-          this.typingDecodePromise = null;
-        }
-      });
-
-    this.typingDecodePromise = decodeTask;
-  }
-
-  private randRange(min: number, max: number): number {
-    return min + Math.random() * (max - min);
-  }
-
-  private playTypingSlot(slot: TypingSoundSlot, gain: number, playbackRate: number, pan: number): void {
-    if (!this.typingSoundEnabled) return;
-    try {
-      const ctx = this.getTypingContext();
-      if (!ctx) return;
-      if (!this.typingBuffers) {
-        this.prewarmTypingBuffers();
-        return;
-      }
-      const buf = this.typingBuffers.get(slot);
-      if (!buf) return;
-
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.playbackRate.value = playbackRate;
-
-      const gainNode = ctx.createGain();
-      gainNode.gain.value = gain;
-
-      let panNode: StereoPannerNode | null = null;
-      const clampedPan = Number.isFinite(pan) ? Math.max(-0.38, Math.min(0.38, pan)) : 0;
-      if (Math.abs(clampedPan) > 0.001 && typeof ctx.createStereoPanner === 'function') {
-        try {
-          panNode = ctx.createStereoPanner();
-          panNode.pan.value = clampedPan;
-        } catch {
-          panNode = null;
-        }
-      }
-
-      src.connect(gainNode);
-      if (panNode) {
-        gainNode.connect(panNode);
-        panNode.connect(ctx.destination);
-      } else {
-        gainNode.connect(ctx.destination);
-      }
-
-      src.onended = () => {
-        try {
-          src.disconnect();
-          gainNode.disconnect();
-          panNode?.disconnect();
-        } catch {
-          // ignore
-        }
-      };
-
-      src.start();
-    } catch {
-      // Never throw on macOS WKWebView / Linux WebKitGTK / missing audio hardware
-    }
-  }
-
-  public playKeyDown(vk: number, pan = 0): void {
-    if (!this.typingSoundEnabled) return;
-    try {
-      let slot: TypingSoundSlot;
-      if (vk === 0x20) {
-        slot = this.spaceIndex++ % 2 === 0 ? 'space0' : 'space1';
-      } else if (vk === 0x0d || vk === 0x10d) {
-        slot = 'enter';
-      } else if (vk === 0x08) {
-        slot = 'backspace';
-      } else {
-        slot = KEY_DOWN_SLOTS[this.keyDownIndex++ % KEY_DOWN_SLOTS.length];
-      }
-      const gain = 0.58 * this.randRange(0.93, 1.05);
-      const rate = this.randRange(0.985, 1.015);
-      this.playTypingSlot(slot, gain, rate, pan);
-    } catch {
-      // Never throw on blocked autoplay or missing audio hardware
-    }
-  }
-
-  public playKeyUp(vk: number, pan = 0): void {
-    if (!this.typingSoundEnabled) return;
-    try {
-      let slot: TypingSoundSlot;
-      if (vk === 0x20) {
-        slot = 'space_up';
-      } else if (vk === 0x0d || vk === 0x10d) {
-        slot = 'enter_up';
-      } else {
-        slot = KEY_UP_SLOTS[this.keyUpIndex++ % KEY_UP_SLOTS.length];
-      }
-      const gain = 0.52 * this.randRange(0.93, 1.05);
-      const rate = this.randRange(0.985, 1.015);
-      this.playTypingSlot(slot, gain, rate, pan);
-    } catch {
-      // Never throw on blocked autoplay or missing audio hardware
-    }
-  }
-
-  public playMouseDown(button: string): void {
-    if (!this.typingSoundEnabled) return;
-    try {
-      const isAlt = button === 'right' || button === 'middle';
-      const slot: TypingSoundSlot = isAlt ? 'mouse_down1' : 'mouse_down0';
-      const rate = isAlt ? this.randRange(0.96, 0.99) : this.randRange(0.985, 1.015);
-      const gain = 0.44 * this.randRange(0.94, 1.04);
-      this.playTypingSlot(slot, gain, rate, 0.24);
-    } catch {
-      // Never throw on blocked autoplay or missing audio hardware
-    }
-  }
-
-  public playMouseUp(_button: string): void {
-    if (!this.typingSoundEnabled) return;
-    try {
-      const rate = this.randRange(0.985, 1.015);
-      const gain = 0.48 * this.randRange(0.94, 1.04);
-      this.playTypingSlot('mouse_up0', gain, rate, 0.24);
-    } catch {
-      // Never throw on blocked autoplay or missing audio hardware
-    }
-  }
 
   /**
    * Smoothly drives real domestic cat purring (0 = silent, 1 = full cozy purr).
