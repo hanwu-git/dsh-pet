@@ -8,6 +8,7 @@ mod input_hook;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod mcp;
+mod obs;
 mod privacy;
 mod tray;
 mod updater;
@@ -20,15 +21,21 @@ mod windows_display;
 const WIN7_OFFSCREEN_PARK_POS: i32 = -16000;
 
 use cats::{all_cats, cat_exists, cats_path, sanitize_cat_id, CatSkinConfig};
-use config::{config_path, load_settings, save_settings, set_windows_autostart, AppSettings};
-use serde::Serialize;
+use config::{
+    config_path, load_settings, normalize_keyboard_layout, normalize_keyboard_orientation,
+    normalize_tail_key_ids, normalize_tail_key_mode, save_settings, set_windows_autostart,
+    try_save_settings, AppSettings,
+};
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State};
+use tauri::{AppHandle, Emitter, Listener, LogicalSize, Manager, PhysicalPosition, Size, State};
 
 pub const BASE_WIDTH: f64 = 420.0;
 pub const BASE_HEIGHT: f64 = 440.0;
+pub const BASE_WIDTH_108: f64 = 540.0;
+pub const BASE_HEIGHT_108: f64 = 456.0;
 pub const MIN_WINDOW_WIDTH: f64 = 100.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 100.0;
 #[cfg(windows)]
@@ -36,12 +43,16 @@ pub const WIN7_MIN_WINDOW_WIDTH: f64 = 260.0;
 #[cfg(windows)]
 pub const WIN7_MIN_WINDOW_HEIGHT: f64 = 410.0;
 
-pub fn base_dimensions() -> (f64, f64) {
-    (BASE_WIDTH, BASE_HEIGHT)
+pub fn base_dimensions(layout: &str) -> (f64, f64) {
+    if layout == "108" {
+        (BASE_WIDTH_108, BASE_HEIGHT_108)
+    } else {
+        (BASE_WIDTH, BASE_HEIGHT)
+    }
 }
 
-pub fn window_dimensions(scale: f64) -> (f64, f64) {
-    let (bw, bh) = base_dimensions();
+pub fn window_dimensions(layout: &str, scale: f64) -> (f64, f64) {
+    let (bw, bh) = base_dimensions(layout);
     let s = scale.clamp(0.20, 1.50);
     #[cfg(windows)]
     let (min_w, min_h) = if win_needs_win7_ulw() {
@@ -259,9 +270,10 @@ fn compute_anchored_resize_pos(
 
 fn resize_window_anchored_bottom_right(
     win: &tauri::WebviewWindow,
+    layout: &str,
     scale: f64,
 ) -> Option<(i32, i32)> {
-    let (new_w, new_h) = window_dimensions(scale);
+    let (new_w, new_h) = window_dimensions(layout, scale);
     let active_peek_edge = win
         .state::<AppState>()
         .peek_edge
@@ -447,13 +459,175 @@ pub fn set_pet_always_on_top(app: &AppHandle, on_top: bool) {
 static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static APP_HANDLE_FOR_SHUTDOWN: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 
+pub(crate) fn should_hide_desktop_pet(s: &AppSettings) -> bool {
+    (s.obs_enabled && s.obs_hide_pet) || (s.live_capture_enabled && s.live_hide_pet)
+}
+
 pub fn shutdown_pet_windows() {
     APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    obs::shutdown_obs_server();
+    if let Some(app) = APP_HANDLE_FOR_SHUTDOWN.get() {
+        if let Some(w) = app.get_webview_window("live") {
+            let _ = w.destroy();
+        }
+    }
     #[cfg(windows)]
     if win_needs_win7_ulw() {
         win7_layered::shutdown();
     }
     release_single_instance_lock();
+}
+
+/// Synchronizes the dedicated borderless chroma-key capture window (`DSH Pet Live`) used by
+/// Douyin / Kuaishou / Huya / Bilibili Live Companion Window Capture + Chroma Key.
+/// Always builds new WebView2 windows on a background thread guarded by `live_creating` so
+/// synchronous Tauri commands and tray menu handlers never deadlock the Windows UI message loop.
+pub fn sync_live_capture_window(app: &AppHandle, enabled: bool, layout: &str) {
+    if !enabled {
+        if let Some(w) = app.get_webview_window("live") {
+            let _ = w.destroy();
+        }
+        return;
+    }
+
+    let (lw, lh) = window_dimensions(layout, 1.0);
+    if let Some(existing) = app.get_webview_window("live") {
+        let _ = existing.set_size(Size::Logical(LogicalSize::new(lw, lh)));
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        return;
+    }
+
+    let creating_flag = app.state::<AppState>().live_creating.clone();
+    if creating_flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    let app_c = app.clone();
+    let layout_c = layout.to_string();
+    std::thread::spawn(move || {
+        struct ResetFlag(Arc<AtomicBool>);
+        impl Drop for ResetFlag {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset_guard = ResetFlag(creating_flag);
+
+        if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+            return;
+        }
+        if !app_c
+            .state::<AppState>()
+            .settings
+            .lock()
+            .unwrap()
+            .live_capture_enabled
+        {
+            return;
+        }
+        if let Some(existing) = app_c.get_webview_window("live") {
+            let (cur_lw, cur_lh) = window_dimensions(&layout_c, 1.0);
+            let _ = existing.set_size(Size::Logical(LogicalSize::new(cur_lw, cur_lh)));
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            return;
+        }
+
+        let created = match tauri::WebviewWindowBuilder::new(
+            &app_c,
+            "live",
+            tauri::WebviewUrl::App("obs.html?live=1".into()),
+        )
+        .title("DSH Pet Live")
+        .inner_size(lw, lh)
+        .min_inner_size(240.0, 170.0)
+        .decorations(false)
+        .resizable(true)
+        .transparent(false)
+        .shadow(false)
+        .always_on_top(false)
+        .skip_taskbar(false)
+        .additional_browser_args(WEBVIEW_BROWSER_ARGS)
+        .build()
+        {
+            Ok(w) => w,
+            Err(err) => {
+                eprintln!(
+                    "[dshpet] sync_live_capture_window: failed to build live window: {err}"
+                );
+                return;
+            }
+        };
+
+        let (still_enabled, cur_layout) = {
+            let state = app_c.state::<AppState>();
+            let s = state.settings.lock().unwrap();
+            (s.live_capture_enabled, s.keyboard_layout.clone())
+        };
+        if APP_SHUTTING_DOWN.load(Ordering::Acquire) || !still_enabled {
+            let _ = created.destroy();
+            return;
+        }
+        if cur_layout != layout_c {
+            let (nlw, nlh) = window_dimensions(&cur_layout, 1.0);
+            let _ = created.set_size(Size::Logical(LogicalSize::new(nlw, nlh)));
+        }
+
+        let app_ev = app_c.clone();
+        created.on_window_event(move |event| match event {
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                if APP_SHUTTING_DOWN.load(Ordering::Acquire) {
+                    return;
+                }
+                let state = app_ev.state::<AppState>();
+                let updated_opt = {
+                    let mut s = state.settings.lock().unwrap();
+                    if s.live_capture_enabled || s.live_hide_pet {
+                        s.live_capture_enabled = false;
+                        s.live_hide_pet = false;
+                        save_settings(&s);
+                        Some(s.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(updated) = updated_opt {
+                    if !should_hide_desktop_pet(&updated)
+                        && !state.paused_guard.load(Ordering::Relaxed)
+                    {
+                        set_pet_visible(&app_ev, true);
+                    }
+                    tray::sync_checkmarks(&updated);
+                    let _ = app_ev.emit("dshpet-settings", updated);
+                }
+            }
+            _ => {}
+        });
+    });
+}
+
+#[tauri::command]
+async fn close_live_capture_window(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.live_capture_enabled = false;
+        s.live_hide_pet = false;
+        save_settings(&s);
+        s.clone()
+    };
+    if !should_hide_desktop_pet(&updated) && !state.paused_guard.load(Ordering::Relaxed) {
+        set_pet_visible(&app, true);
+    }
+    tray::sync_checkmarks(&updated);
+    let _ = app.emit("dshpet-settings", updated);
+    if let Some(w) = app.get_webview_window("live") {
+        let _ = w.destroy();
+    }
 }
 
 pub fn run_mcp_stdio() {
@@ -467,7 +641,9 @@ pub fn run_hook_cli(args: &[String]) {
 pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub menu_open: Arc<AtomicBool>,
+    tail_picker_bounds: Arc<Mutex<Option<TailPickerBounds>>>,
     pub menu_creating: Arc<AtomicBool>,
+    pub live_creating: Arc<AtomicBool>,
     pub menu_close_gen: Arc<AtomicU64>,
     pub menu_opened_at: Arc<Mutex<Instant>>,
     pub dragging: Arc<AtomicBool>,
@@ -557,6 +733,14 @@ struct WindowCursorInfo {
     inside_window: bool,
     over_cat: bool,
     alt_override: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TailPickerBounds {
+    toolbar: [f64; 4],
+    keyboard: [f64; 4],
+    close_button: [f64; 4],
 }
 
 #[tauri::command]
@@ -748,20 +932,57 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     if patch.mcp_port == 0 {
         patch.mcp_port = 27420;
     }
+    if patch.obs_port == 0 {
+        patch.obs_port = 27421;
+    }
+    if !patch.obs_enabled {
+        patch.obs_hide_pet = false;
+    }
+    if !patch.live_capture_enabled {
+        patch.live_hide_pet = false;
+    }
+    patch.live_chroma_color = config::normalize_live_chroma_color(&patch.live_chroma_color);
+    patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
+    patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
+    patch.tail_key_mode = normalize_tail_key_mode(&patch.tail_key_mode);
+    patch.tail_key_ids = normalize_tail_key_ids(&patch.tail_key_ids);
+    patch.render_mode = config::normalize_render_mode(&patch.render_mode);
+    patch.collar_color = config::normalize_collar_color(&patch.collar_color);
+    patch.headphone_mode = config::normalize_headphone_mode(&patch.headphone_mode);
     patch.fps_cap = config::normalize_fps_cap(patch.fps_cap);
     patch.language = config::normalize_language(&patch.language);
 
-    let (prev_autostart, prev_scale, prev_language) = {
+    let (
+        prev_autostart,
+        prev_scale,
+        prev_layout,
+        prev_hide_pet,
+        prev_live_enabled,
+        prev_language,
+    ) = {
         let s = state.settings.lock().unwrap();
-        (s.autostart, s.scale, s.language.clone())
+        (
+            s.autostart,
+            s.scale,
+            s.keyboard_layout.clone(),
+            should_hide_desktop_pet(&s),
+            s.live_capture_enabled,
+            s.language.clone(),
+        )
     };
     if patch.autostart != prev_autostart {
         let _ = set_windows_autostart(patch.autostart);
     }
 
     state.mcp_enabled.store(patch.mcp_enabled, Ordering::Relaxed);
+    obs::sync_obs_server(&app, patch.obs_enabled, patch.obs_port);
 
-    let size_changed = (patch.scale - prev_scale).abs() > 0.005;
+    let next_hide_pet = should_hide_desktop_pet(&patch);
+    if next_hide_pet != prev_hide_pet && !state.paused_guard.load(Ordering::Relaxed) {
+        set_pet_visible(&app, !next_hide_pet);
+    }
+
+    let size_changed = (patch.scale - prev_scale).abs() > 0.005 || patch.keyboard_layout != prev_layout;
     #[cfg(windows)]
     if win_needs_win7_ulw() {
         win7_layered::set_opacity(patch.opacity);
@@ -769,7 +990,9 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     set_pet_always_on_top(&app, patch.always_on_top);
     if let Some(win) = app.get_webview_window("main") {
         if size_changed {
-            if let Some((nx, ny)) = resize_window_anchored_bottom_right(&win, patch.scale) {
+            if let Some((nx, ny)) =
+                resize_window_anchored_bottom_right(&win, &patch.keyboard_layout, patch.scale)
+            {
                 patch.x = Some(nx);
                 patch.y = Some(ny);
             }
@@ -797,6 +1020,12 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
         }
         *s = patch.clone();
         save_settings(&s);
+    }
+    let live_needs_sync = patch.live_capture_enabled != prev_live_enabled
+        || (patch.live_capture_enabled && patch.keyboard_layout != prev_layout)
+        || (patch.live_capture_enabled && app.get_webview_window("live").is_none());
+    if live_needs_sync {
+        sync_live_capture_window(&app, patch.live_capture_enabled, &patch.keyboard_layout);
     }
     tray::sync_checkmarks(&patch);
     let _ = app.emit("dshpet-settings", patch.clone());
@@ -1066,6 +1295,13 @@ fn close_context_menu(app: AppHandle) {
 }
 
 #[tauri::command]
+fn open_tail_picker_from_menu(app: AppHandle) {
+    close_context_menu(app.clone());
+    set_pet_visible(&app, true);
+    let _ = app.emit("dshpet-open-tail-picker", ());
+}
+
+#[tauri::command]
 fn preview_scale(app: AppHandle, scale: f64) {
     let clamped = scale.clamp(0.20, 1.50);
     let _ = app.emit("dshpet-scale-preview", clamped);
@@ -1082,8 +1318,38 @@ fn preview_opacity(app: AppHandle, opacity: f64) {
 }
 
 #[tauri::command]
+fn get_obs_url(state: State<'_, AppState>) -> String {
+    let port = state.settings.lock().unwrap().obs_port;
+    obs::obs_url(port)
+}
+
+#[tauri::command]
 fn set_menu_open(state: State<'_, AppState>, open: bool) {
     state.menu_open.store(open, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_tail_picker_bounds(state: State<'_, AppState>, bounds: Option<TailPickerBounds>) {
+    *state.tail_picker_bounds.lock().unwrap() = bounds;
+}
+
+#[tauri::command]
+fn save_tail_picker_selection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key_ids: Vec<String>,
+) -> Result<AppSettings, String> {
+    let updated = {
+        let mut settings = state.settings.lock().unwrap();
+        let mut updated = settings.clone();
+        updated.tail_key_mode = "custom".to_string();
+        updated.tail_key_ids = normalize_tail_key_ids(&key_ids);
+        try_save_settings(&updated).map_err(|error| format!("保存自定义尾巴按键失败: {error}"))?;
+        *settings = updated.clone();
+        updated
+    };
+    let _ = app.emit("dshpet-settings", updated.clone());
+    Ok(updated)
 }
 
 #[cfg(windows)]
@@ -2374,6 +2640,9 @@ fn create_desktop_shortcut() -> Result<String, String> {
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     shutdown_pet_windows();
+    if let Some(w) = app.get_webview_window("live") {
+        let _ = w.destroy();
+    }
     app.exit(0);
 }
 
@@ -2398,11 +2667,24 @@ pub fn reload_and_emit_all(app: &AppHandle) {
     let cats = all_cats();
     let state = app.state::<AppState>();
 
-    let (disk_settings, size_changed, top_changed, display_changed, lang_changed) = {
+    let (
+        disk_settings,
+        size_changed,
+        top_changed,
+        display_changed,
+        hide_pet_changed,
+        live_needs_sync,
+        lang_changed,
+    ) = {
         let mut s = state.settings.lock().unwrap();
         let disk_settings = load_settings();
-        let sc = (s.scale - disk_settings.scale).abs() > 0.01;
+        let sc = (s.scale - disk_settings.scale).abs() > 0.01
+            || s.keyboard_layout != disk_settings.keyboard_layout;
         let tc = s.always_on_top != disk_settings.always_on_top;
+        let hpc = should_hide_desktop_pet(&s) != should_hide_desktop_pet(&disk_settings);
+        let lns = s.live_capture_enabled != disk_settings.live_capture_enabled
+            || (disk_settings.live_capture_enabled
+                && s.keyboard_layout != disk_settings.keyboard_layout);
         let lc = s.language != disk_settings.language;
         #[cfg(target_os = "macos")]
         let display_changed = s.display_id != disk_settings.display_id;
@@ -2411,11 +2693,24 @@ pub fn reload_and_emit_all(app: &AppHandle) {
         #[cfg(all(not(windows), not(target_os = "macos")))]
         let display_changed = false;
         *s = disk_settings.clone();
-        (disk_settings, sc, tc, display_changed, lc)
+        (disk_settings, sc, tc, display_changed, hpc, lns, lc)
     };
     state
         .mcp_enabled
         .store(disk_settings.mcp_enabled, Ordering::Relaxed);
+    obs::sync_obs_server(app, disk_settings.obs_enabled, disk_settings.obs_port);
+    if live_needs_sync
+        || (disk_settings.live_capture_enabled && app.get_webview_window("live").is_none())
+    {
+        sync_live_capture_window(
+            app,
+            disk_settings.live_capture_enabled,
+            &disk_settings.keyboard_layout,
+        );
+    }
+    if hide_pet_changed && !state.paused_guard.load(Ordering::Relaxed) {
+        set_pet_visible(app, !should_hide_desktop_pet(&disk_settings));
+    }
     tray::sync_checkmarks(&disk_settings);
     if lang_changed {
         tray::refresh_tray_language(app);
@@ -2444,7 +2739,11 @@ pub fn reload_and_emit_all(app: &AppHandle) {
     let _ = display_changed;
     if let Some(win) = app.get_webview_window("main") {
         if size_changed {
-            let _ = resize_window_anchored_bottom_right(&win, disk_settings.scale);
+            let _ = resize_window_anchored_bottom_right(
+                &win,
+                &disk_settings.keyboard_layout,
+                disk_settings.scale,
+            );
         }
     }
 
@@ -2479,9 +2778,10 @@ fn start_storage_watcher(app: AppHandle) {
 pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
     let clamped = scale.clamp(0.20, 1.50);
     let state = app.state::<AppState>();
+    let layout = { state.settings.lock().unwrap().keyboard_layout.clone() };
     let new_pos = app
         .get_webview_window("main")
-        .and_then(|win| resize_window_anchored_bottom_right(&win, clamped));
+        .and_then(|win| resize_window_anchored_bottom_right(&win, &layout, clamped));
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.scale = clamped;
@@ -2489,6 +2789,53 @@ pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
             s.x = Some(nx);
             s.y = Some(ny);
         }
+        save_settings(&s);
+        s.clone()
+    };
+    let _ = app.emit("dshpet-settings", updated);
+}
+
+pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
+    let normalized = normalize_keyboard_layout(layout);
+    let state = app.state::<AppState>();
+    let cur_scale = { state.settings.lock().unwrap().scale };
+    let new_pos = app
+        .get_webview_window("main")
+        .and_then(|win| resize_window_anchored_bottom_right(&win, &normalized, cur_scale));
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.keyboard_layout = normalized;
+        if let Some((nx, ny)) = new_pos {
+            s.x = Some(nx);
+            s.y = Some(ny);
+        }
+        save_settings(&s);
+        s.clone()
+    };
+    if updated.live_capture_enabled {
+        sync_live_capture_window(app, true, &updated.keyboard_layout);
+    }
+    let _ = app.emit("dshpet-settings", updated);
+}
+
+pub fn apply_keyboard_orientation_and_save(app: &AppHandle, orientation: &str) {
+    let normalized = normalize_keyboard_orientation(orientation);
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.keyboard_orientation = normalized;
+        save_settings(&s);
+        s.clone()
+    };
+    let _ = app.emit("dshpet-settings", updated);
+}
+
+pub fn apply_tail_key_mode_and_save(app: &AppHandle, mode: &str) {
+    let normalized = normalize_tail_key_mode(mode);
+    let state = app.state::<AppState>();
+    let updated = {
+        let mut s = state.settings.lock().unwrap();
+        s.tail_key_mode = normalized;
         save_settings(&s);
         s.clone()
     };
@@ -3701,6 +4048,8 @@ pub fn win_restart_as_admin(app: AppHandle) {
         // old instance cannot stall `app.exit(0)` and starve the elevated child.
         std::mem::forget(reset_guard);
         APP_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+        crate::input_hook::set_hooks_paused(true);
+        obs::shutdown_obs_server();
         if win_needs_win7_ulw() {
             win7_layered::shutdown();
         }
@@ -3712,7 +4061,15 @@ pub fn win_restart_as_admin(app: AppHandle) {
         });
 
         let app_exit = app.clone();
-        if app.run_on_main_thread(move || app_exit.exit(0)).is_err() {
+        if app
+            .run_on_main_thread(move || {
+                if let Some(w) = app_exit.get_webview_window("live") {
+                    let _ = w.destroy();
+                }
+                app_exit.exit(0);
+            })
+            .is_err()
+        {
             app.exit(0);
         }
     });
@@ -3792,20 +4149,82 @@ fn is_over_interactive_silhouette(rx: f64, ry: f64, is_108: bool, peek_edge: &st
         return (over_head, over_head);
     }
 
-    let _ = is_108;
-    // Cat body/head oval centered around (0.48, 0.49)
-    let (cat_cx, cat_rx) = (0.48, 0.25);
+    // Cat body/head oval centered around (0.48, 0.49) for 65% or (0.51, 0.48) for 108-key
+    let (cat_cx, cat_rx) = if is_108 { (0.51, 0.21) } else { (0.48, 0.25) };
     let dx_cat = (rx - cat_cx) / cat_rx;
     let dy_cat = (ry - 0.49) / 0.27;
     let over_cat = (dx_cat * dx_cat + dy_cat * dy_cat) <= 1.0;
 
     // Tail curve extending to the right of the cat's hip so users can poke the tail without click-through
-    let over_tail = rx >= 0.64 && rx <= 0.90 && ry >= 0.48 && ry <= 0.72;
+    let over_tail = if is_108 {
+        rx >= 0.64 && rx <= 0.85 && ry >= 0.48 && ry <= 0.72
+    } else {
+        rx >= 0.64 && rx <= 0.90 && ry >= 0.48 && ry <= 0.72
+    };
 
     // Keyboard & mouse lower area
-    let over_desk = rx >= 0.06 && rx <= 0.92 && ry >= 0.65 && ry <= 0.91;
+    let over_desk = if is_108 {
+        rx >= 0.04 && rx <= 0.94 && ry >= 0.65 && ry <= 0.94
+    } else {
+        rx >= 0.06 && rx <= 0.92 && ry >= 0.65 && ry <= 0.91
+    };
 
     (over_cat || over_tail || over_desk, over_cat)
+}
+
+fn tail_picker_captures_cursor(
+    bounds: Option<TailPickerBounds>,
+    rx: f64,
+    ry: f64,
+    allow_keyboard: bool,
+) -> bool {
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    let contains = |[left, top, right, bottom]: [f64; 4]| {
+        (left..=right).contains(&rx) && (top..=bottom).contains(&ry)
+    };
+    if contains(bounds.toolbar) || (allow_keyboard && contains(bounds.keyboard)) {
+        return true;
+    }
+
+    let [left, top, right, bottom] = bounds.close_button;
+    let radius_x = (right - left) * 0.5;
+    let radius_y = (bottom - top) * 0.5;
+    // The close button is circular in screen pixels, with separate radii in normalized space.
+    radius_x > 0.0
+        && radius_y > 0.0
+        && ((rx - left - radius_x) / radius_x).powi(2)
+            + ((ry - top - radius_y) / radius_y).powi(2)
+            <= 1.0
+}
+
+#[cfg(test)]
+mod tail_picker_hit_tests {
+    use super::{tail_picker_captures_cursor, TailPickerBounds};
+
+    #[test]
+    fn captures_picker_controls_and_keyboard_only_while_open() {
+        let bounds = Some(TailPickerBounds {
+            toolbar: [0.05, 0.02, 0.95, 0.16],
+            keyboard: [0.13, 0.65, 0.95, 0.91],
+            close_button: [0.96, 0.08, 0.995, 0.16],
+        });
+        assert!(tail_picker_captures_cursor(bounds, 0.87, 0.05, false));
+        assert!(tail_picker_captures_cursor(bounds, 0.5, 0.8, true));
+        assert!(tail_picker_captures_cursor(bounds, 0.9775, 0.12, true));
+        assert!(tail_picker_captures_cursor(bounds, 0.9775, 0.12, false));
+        assert!(tail_picker_captures_cursor(bounds, 0.9775, 0.152, false));
+        assert!(!tail_picker_captures_cursor(bounds, 0.961, 0.081, true));
+        assert!(!tail_picker_captures_cursor(bounds, 0.955, 0.12, true));
+        assert!(!tail_picker_captures_cursor(bounds, 0.5, 0.8, false));
+        assert!(!tail_picker_captures_cursor(bounds, 0.99, 0.05, true));
+        assert!(!tail_picker_captures_cursor(bounds, 0.10, 0.89, true));
+        assert!(!tail_picker_captures_cursor(bounds, 0.5, 0.45, true));
+        assert!(!tail_picker_captures_cursor(None, 0.87, 0.05, false));
+        assert!(!tail_picker_captures_cursor(None, 0.5, 0.8, true));
+        assert!(!tail_picker_captures_cursor(None, 0.9775, 0.12, false));
+    }
 }
 
 /// Ensures the top update/unlock toast pill (up to ~54px tall including top margin)
@@ -3908,6 +4327,7 @@ fn start_hit_test_loop(
     agent_bubble_open: Arc<AtomicBool>,
     paused_guard: Arc<AtomicBool>,
 ) {
+    let tail_picker_bounds = app.state::<AppState>().tail_picker_bounds.clone();
     let peek_edge_state = app.state::<AppState>().peek_edge.clone();
     std::thread::spawn(move || {
         let mut last_ignore: Option<bool> = None;
@@ -4034,19 +4454,21 @@ fn start_hit_test_loop(
             let rx = (cx - win_x) as f64 / w;
             let ry = (cy - win_y) as f64 / h;
             let inside = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
-            let (locked, always_on_top, cur_scale) = {
+            let (locked, always_on_top, is_108, cur_scale) = {
                 let s = settings.lock().unwrap();
                 (
                     s.click_through_locked,
                     s.always_on_top,
+                    s.keyboard_layout == "108",
                     s.scale.clamp(0.20, 1.50),
                 )
             };
-            let is_108 = false;
+            let layout_str = if is_108 { "108" } else { "65" };
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             let _ = always_on_top;
 
             let is_menu = menu_open.load(Ordering::Relaxed);
+            let picker_bounds = *tail_picker_bounds.lock().unwrap();
             #[cfg(windows)]
             let is_drag =
                 dragging.load(Ordering::Acquire) || WIN_NATIVE_DRAG_ACTIVE.load(Ordering::Acquire);
@@ -4064,7 +4486,7 @@ fn start_hit_test_loop(
             // - Restores `HWND_TOPMOST` promptly once the Remote Desktop / flyout / toast closes.
             // - Keeps borderless/FSO games underneath when no yield blocker is active.
             #[cfg(windows)]
-            if always_on_top && !is_menu && !is_drag {
+            if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
                 let fg_raw = win_foreground_hwnd();
                 let fg_id = fg_raw as isize;
                 if fg_id != last_fg_hwnd {
@@ -4264,7 +4686,7 @@ fn start_hit_test_loop(
             // `NSStatusWindowLevel` to `NSNormalWindowLevel` while a Remote Desktop client is
             // frontmost so DSH Pet never obscures the remote session, then restore promptly.
             #[cfg(target_os = "macos")]
-            if always_on_top && !is_menu && !is_drag {
+            if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
                 if unix_last_rdp_check.elapsed() >= Duration::from_millis(450) {
                     unix_last_rdp_check = Instant::now();
                     let rdp_active = macos_window::frontmost_is_remote_desktop();
@@ -4279,7 +4701,7 @@ fn start_hit_test_loop(
             // Cross-platform #40 Remote Desktop yield for Linux X11: yield beneath fullscreen
             // Remote Desktop sessions (`remmina`, `xfreerdp`, `rustdesk`, `todesk`, etc.).
             #[cfg(target_os = "linux")]
-            if always_on_top && !is_menu && !is_drag {
+            if always_on_top && !is_menu && picker_bounds.is_none() && !is_drag {
                 if unix_last_rdp_check.elapsed() >= Duration::from_millis(450) {
                     unix_last_rdp_check = Instant::now();
                     let rdp_fullscreen = input_hook::linux_hook::query_active_window_fullscreen_wm_class()
@@ -4302,7 +4724,7 @@ fn start_hit_test_loop(
 
             // Map window-relative (rx, ry) into exact pet-local (pet_rx, pet_ry),
             // since at small scales (20%..90%) the pet is anchored bottom-right inside a min-safe menu window!
-            let (bw, bh) = base_dimensions();
+            let (bw, bh) = base_dimensions(layout_str);
             let win_log_w = (w / sf).max(1.0);
             let win_log_h = (h / sf).max(1.0);
             let pet_w_frac = ((bw * cur_scale) / win_log_w).clamp(0.05, 1.0);
@@ -4344,6 +4766,8 @@ fn start_hit_test_loop(
             let over_agent_bubble =
                 is_agent_bubble && inside && ry <= agent_bubble_hit_ry_limit(win_log_h);
             // The picker lives inside the pet window, unlike the separate side menu.
+            let over_tail_picker =
+                inside && tail_picker_captures_cursor(picker_bounds, rx, ry, !is_win7_ulw);
 
             // Windows unfocused / swallowed-mousedown drag fallback (#87, #26):
             // 1. Keep `WS_EX_TRANSPARENT` cleared while the user is holding the primary button
@@ -4362,7 +4786,7 @@ fn start_hit_test_loop(
                     || effective_locked
                     || is_menu
                     || is_banner
-                   
+                    || picker_bounds.is_some()
                 {
                     win_press_start = None;
                 } else if !win_lbtn_was_down && lbtn {
@@ -4413,7 +4837,7 @@ fn start_hit_test_loop(
             #[cfg(not(windows))]
             let win_drag_armed = false;
 
-            let should_ignore = if is_drag || win_drag_armed || over_banner || over_agent_bubble {
+            let should_ignore = if is_drag || win_drag_armed || over_banner || over_agent_bubble || over_tail_picker {
                 false
             } else if effective_locked {
                 true
@@ -4476,7 +4900,7 @@ fn start_hit_test_loop(
             #[cfg(target_os = "macos")]
             {
                 let lbtn = input_hook::macos_hook::is_left_mouse_down();
-                if is_drag || effective_locked || is_menu || is_banner {
+                if is_drag || effective_locked || is_menu || is_banner || picker_bounds.is_some() {
                     mac_press_start = None;
                 } else if !mac_lbtn_was_down && lbtn {
                     mac_press_start = if over_interactive {
@@ -4555,7 +4979,7 @@ fn start_hit_test_loop(
             } else if near_window
                 || is_drag
                 || is_menu
-               
+                || picker_bounds.is_some()
                 || alt_override
             {
                 25
@@ -5441,8 +5865,10 @@ pub fn run() {
         .manage(AppState {
             settings: settings_arc,
             menu_open,
-                    menu_creating,
-                    menu_close_gen: Arc::new(AtomicU64::new(0)),
+            tail_picker_bounds: Arc::new(Mutex::new(None)),
+            menu_creating,
+            live_creating: Arc::new(AtomicBool::new(false)),
+            menu_close_gen: Arc::new(AtomicU64::new(0)),
             menu_opened_at,
             dragging,
             mcp_enabled,
@@ -5463,7 +5889,7 @@ pub fn run() {
             }
 
             if let Some(win) = app.get_webview_window("main") {
-                let (win_w, win_h) = window_dimensions(s.scale);
+                let (win_w, win_h) = window_dimensions(&s.keyboard_layout, s.scale);
                 let _ = win.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
                 #[cfg(not(target_os = "macos"))]
                 let (target_x, target_y, sz) = {
@@ -5545,6 +5971,7 @@ pub fn run() {
             }
 
             tray::setup_tray(&handle, &s)?;
+            input_hook::start_global_hooks(handle.clone());
             privacy::start_password_privacy_watcher(
                 handle.clone(),
                 settings_for_setup.clone(),
@@ -5588,9 +6015,70 @@ pub fn run() {
                 },
                 move |ev| {
                     let _ = agent_handle.emit("dshpet-agent-event", &ev);
+                    if let Ok(raw) = serde_json::to_string(&ev) {
+                        obs::broadcast_raw("agentEvent", &raw);
+                    }
                 },
                 move || activate_dsh_window(&click_handle),
             );
+
+            // Forward settings / cats / privacy broadcasts to OBS SSE clients (1ns no-op when OBS is off)
+            handle.listen("dshpet-settings", |ev| {
+                obs::broadcast_raw("settings", ev.payload());
+            });
+            handle.listen("dshpet-cats", |ev| {
+                obs::broadcast_raw("cats", ev.payload());
+            });
+            handle.listen("dshpet-privacy", |ev| {
+                let active = ev.payload().trim() == "true";
+                obs::set_privacy_active(active);
+            });
+            handle.listen("dshpet-game-active", |ev| {
+                let raw = ev.payload();
+                let active = serde_json::from_str::<serde_json::Value>(raw)
+                    .ok()
+                    .and_then(|v| v.get("active").and_then(|a| a.as_bool()))
+                    .unwrap_or(false);
+                obs::set_game_active(active, raw);
+            });
+            obs::sync_obs_server(&handle, s.obs_enabled, s.obs_port);
+            if s.live_capture_enabled {
+                sync_live_capture_window(&handle, true, &s.keyboard_layout);
+            }
+            if should_hide_desktop_pet(&s) {
+                set_pet_visible(&handle, false);
+            }
+
+            if std::env::args().any(|a| a == "--demo") {
+                let demo_handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let keys: &[u32] = &[0x46, 0x53, 0x41, 0x45, 0x20, 0xA0, 0x4B];
+                    for &vk in keys {
+                        let _ = demo_handle.emit(
+                            "dshpet-input",
+                            serde_json::json!({ "kind": "keyDown", "vk": vk, "scan": 0, "repeat": false }),
+                        );
+                        std::thread::sleep(Duration::from_millis(100));
+                        let _ = demo_handle.emit(
+                            "dshpet-input",
+                            serde_json::json!({ "kind": "keyUp", "vk": vk, "scan": 0 }),
+                        );
+                    }
+                    let _ = demo_handle.emit(
+                        "dshpet-input",
+                        serde_json::json!({ "kind": "mouseMove", "x": 400, "y": 400, "nx": 0.25, "ny": 0.4 }),
+                    );
+                    let _ = demo_handle.emit(
+                        "dshpet-input",
+                        serde_json::json!({ "kind": "mouseDown", "button": "left" }),
+                    );
+                    let _ = demo_handle.emit(
+                        "dshpet-input",
+                        serde_json::json!({ "kind": "keyDown", "vk": 0x4B, "scan": 0, "repeat": false }),
+                    );
+                });
+            }
 
             Ok(())
         })
@@ -5605,13 +6093,18 @@ pub fn run() {
             restart_as_admin,
             get_mcp_config,
             get_agent_hooks_config,
+            get_obs_url,
             get_app_version,
             update_settings,
             open_context_menu,
             close_context_menu,
+            close_live_capture_window,
+            open_tail_picker_from_menu,
             preview_scale,
             preview_opacity,
             set_menu_open,
+            set_tail_picker_bounds,
+            save_tail_picker_selection,
             set_dragging,
             set_peek_edge,
             sync_peek_edge_after_drag,
@@ -6282,14 +6775,21 @@ mod side_menu_layout_tests {
     #[test]
     fn edge_peek_snap_and_resize_preserve_flush_bezel_alignment() {
         let (wx, wy, ww, wh) = (0, 0, 1920, 1040);
-        // Fixed 65% layout across 0.5x / 1.0x / 1.25x scales snaps flush to wx (left) & wx+ww (right)
-        for scale in [0.5, 1.0, 1.25] {
-            let (lw, lh) = super::window_dimensions(scale);
+        // 65% & 108% layouts across 0.5x / 1.0x / 1.25x scales snap flush to wx (left) & wx+ww (right)
+        for (layout, scale) in [
+            ("65", 0.5),
+            ("65", 1.0),
+            ("65", 1.25),
+            ("108", 0.5),
+            ("108", 1.0),
+            ("108", 1.25),
+        ] {
+            let (lw, lh) = super::window_dimensions(layout, scale);
             let (w, h) = (lw as i32, lh as i32);
             let left = super::compute_edge_peek_snap_pos("left", 300, w, h, wx, wy, ww, wh).unwrap();
-            assert_eq!(left.0, wx, "left edge must be flush @ {scale}");
+            assert_eq!(left.0, wx, "left edge must be flush for {layout} @ {scale}");
             let right = super::compute_edge_peek_snap_pos("right", 300, w, h, wx, wy, ww, wh).unwrap();
-            assert_eq!(right.0 + w, wx + ww, "right edge must be flush @ {scale}");
+            assert_eq!(right.0 + w, wx + ww, "right edge must be flush for {layout} @ {scale}");
         }
 
         // Resizing while in LEFT Edge-Peek stays flush at x=0 instead of pulling inward!
@@ -6314,6 +6814,33 @@ mod side_menu_layout_tests {
         let json = serde_json::to_string(&s).expect("serialize settings");
         let parsed: crate::config::AppSettings = serde_json::from_str(&json).expect("deserialize settings");
         assert!(parsed.click_through_locked, "clickThroughLocked must round-trip as true");
+    }
+
+    #[test]
+    fn should_hide_desktop_pet_respects_both_obs_and_live_capture_flags() {
+        let mut s = crate::config::AppSettings::default();
+        assert!(!super::should_hide_desktop_pet(&s));
+
+        s.obs_hide_pet = true;
+        assert!(!super::should_hide_desktop_pet(&s), "obs_hide_pet alone without obs_enabled must not hide");
+        s.obs_enabled = true;
+        assert!(super::should_hide_desktop_pet(&s));
+
+        s.obs_enabled = false;
+        s.obs_hide_pet = false;
+        s.live_hide_pet = true;
+        assert!(!super::should_hide_desktop_pet(&s), "live_hide_pet alone without live_capture_enabled must not hide");
+        s.live_capture_enabled = true;
+        assert!(super::should_hide_desktop_pet(&s));
+
+        s.obs_enabled = true;
+        s.obs_hide_pet = true;
+        assert!(super::should_hide_desktop_pet(&s));
+
+        s.live_capture_enabled = false;
+        assert!(super::should_hide_desktop_pet(&s), "still hidden while OBS hide is active");
+        s.obs_hide_pet = false;
+        assert!(!super::should_hide_desktop_pet(&s));
     }
 
     #[cfg(windows)]

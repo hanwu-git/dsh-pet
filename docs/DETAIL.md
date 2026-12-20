@@ -4,17 +4,6 @@
 
 ## 功能
 
-### 2.2.1 精简版：移除 3D / 装扮与画面设置 / 耳机 / 打字键鼠 / OBS 直播源 / 直播捕获窗
-
-在保持 v2.2.1 版本号（已回退 v2.3.0 的发布提交）的前提下，做了一次纯减法裁剪：
-
-- **删除整块功能**：3D 引擎（catEngine3d.ts / keyboard3d.ts / furShader3d.ts）、「装扮与画面」设置（渲染模式 2D/3D 选择、项圈铃铛颜色、电竞耳机模式）、耳机支持、打字键鼠联动（全局键盘钩子 + 打字/鼠标动画与音效）、悬浮按键气泡、OBS 透明直播源（obs.rs / obs.html / obsMain.ts）、直播伴侣捕获窗。
-- **设置数据契约精简**：AppSettings 删除 showKeyBubbles、typingSoundEnabled、keyboardLayout、keyboardOrientation、tailKeyMode、tailKeyIds、obsEnabled、obsPort、obsHidePet、liveCaptureEnabled、liveChromaColor、liveHidePet、renderMode、collarColor、headphoneMode 共 15 个字段（旧 settings.json 里的多余字段会被 serde 忽略，不报错）。
-- **Rust 后端**：删除 obs 模块、直播窗创建逻辑、tail picker 相关命令与 hit-test 分区、键盘/尾巴/耳机/3D 相关托盘菜单与事件；移除 input_hook::start_global_hooks 调用（不再安装全局键鼠钩子）；隐私守卫（输密码闭眼）与游戏检测保留（后者仍用于帧率/管理员提示）。单元测试 51 passed（privacy 交互测试照旧 skip）。
-- **前端**：catEngine.ts 删除 onKeyDown/onKeyUp/onMouseDown/onMouseUp/onMouseWheel、耳机绘制、键盘/鼠标/按键气泡绘制、尾巴拍键与 tail picker；audio.ts 删除打字/鼠标音效与 12 个 WAV 数据；main.ts/menuMain.ts/menu.html/index.html/style.css 删除对应 UI 与订阅；i18n 5 个 locale 删除 83 个死键。
-- **实测结果**（部署后空闲态）：进程 7 个（原 8，audio service 不再启动）；私有内存 103.2 MB（原 143.5 MB）；renderer 30.5 MB（原 63.3 MB）；exe 4,762,624 字节（原 5,130,240）；前端 dist 745 KB（原 1.64 MB）。冒烟测试 /health 200、伪造 Host/外域 Origin 403、/hook 合法 200、browserHeaders 403、text/plain 415 全过；OBS 端口 27421 已关闭。
-
-
 ### 气泡文案简化与版本管理教训（2.2.1）
 
 - **完成/失败气泡回到固定短文案**：完成气泡不再拼接 usage 后缀（「执行完成（入 X · 出 Y · 缓存 Z tok）」在 300px 窗口的单行药丸里必然被截断成「执行完成（入 …」，观感破碎），失败气泡不再嵌入 `detail.message`（错误详情本就完整进入 DSH 会话与宿主日志，气泡只做轻提醒）。`usageSuffix/formatUsage` 已删；`usageBySession` 累计保留——数据没丢，只是不再往气泡上放。设计定调：**桌宠气泡是状态灯，不是信息板**。

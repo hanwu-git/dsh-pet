@@ -38,6 +38,18 @@ pub fn dsh_port_override() -> u16 {
     0
 }
 
+fn default_obs_enabled() -> bool {
+    false
+}
+
+fn default_obs_port() -> u16 {
+    27421
+}
+
+fn default_obs_hide_pet() -> bool {
+    false
+}
+
 pub fn default_opacity() -> f64 {
     1.0
 }
@@ -52,6 +64,55 @@ pub fn normalize_opacity(raw: f64) -> f64 {
         raw
     };
     normalized.clamp(0.20, 1.0)
+}
+
+fn default_live_chroma_color() -> String {
+    "blue".to_string()
+}
+
+pub fn normalize_live_chroma_color(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "green" => "green".to_string(),
+        "magenta" => "magenta".to_string(),
+        _ => "blue".to_string(),
+    }
+}
+
+pub fn default_render_mode() -> String {
+    "3d".to_string()
+}
+
+pub fn normalize_render_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "2d" => "2d".to_string(),
+        _ => "3d".to_string(),
+    }
+}
+
+pub fn default_collar_color() -> String {
+    "none".to_string()
+}
+
+pub fn normalize_collar_color(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "red" => "red".to_string(),
+        "blue" => "blue".to_string(),
+        "pink" => "pink".to_string(),
+        "green" => "green".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+pub fn default_headphone_mode() -> String {
+    "off".to_string()
+}
+
+pub fn normalize_headphone_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto".to_string(),
+        "on" => "on".to_string(),
+        _ => "off".to_string(),
+    }
 }
 
 pub fn default_fps_cap() -> u16 {
@@ -74,6 +135,76 @@ pub fn normalize_language(raw: &str) -> String {
     crate::i18n::normalize_language_setting(raw)
 }
 
+pub fn default_keyboard_layout() -> String {
+    if cfg!(feature = "layout-108") {
+        "108".to_string()
+    } else {
+        "65".to_string()
+    }
+}
+
+pub fn normalize_keyboard_layout(raw: &str) -> String {
+    if raw.trim() == "108" {
+        "108".to_string()
+    } else {
+        "65".to_string()
+    }
+}
+
+pub fn default_keyboard_orientation() -> String {
+    "cat".to_string()
+}
+
+pub fn normalize_keyboard_orientation(raw: &str) -> String {
+    if raw.trim() == "viewer" {
+        "viewer".to_string()
+    } else {
+        "cat".to_string()
+    }
+}
+
+pub fn default_tail_key_mode() -> String {
+    "smart".to_string()
+}
+
+pub fn normalize_tail_key_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "custom" => "custom".to_string(),
+        "edge" => "edge".to_string(),
+        "off" => "off".to_string(),
+        _ => "smart".to_string(),
+    }
+}
+
+pub fn default_tail_key_ids() -> Vec<String> {
+    vec![
+        "enter".to_string(),
+        "space".to_string(),
+        "bs".to_string(),
+        "esc".to_string(),
+    ]
+}
+
+pub fn normalize_tail_key_ids(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw.len().min(120));
+    for item in raw {
+        let clean: String = item
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(24)
+            .collect();
+        if !clean.is_empty() && !out.contains(&clean) {
+            out.push(clean);
+            if out.len() >= 120 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -90,7 +221,10 @@ pub struct AppSettings {
     pub opacity: f64,
     pub always_on_top: bool,
     pub click_through_locked: bool,
+    pub show_key_bubbles: bool,
     pub sound_enabled: bool,
+    #[serde(default)]
+    pub typing_sound_enabled: bool,
     pub autostart: bool,
     #[serde(default = "default_cat_breed")]
     pub cat_breed: String,
@@ -98,8 +232,34 @@ pub struct AppSettings {
     pub mcp_enabled: bool,
     #[serde(default = "default_mcp_port")]
     pub mcp_port: u16,
+    #[serde(default = "default_keyboard_layout")]
+    pub keyboard_layout: String,
+    #[serde(default = "default_keyboard_orientation")]
+    pub keyboard_orientation: String,
     #[serde(default = "default_privacy_password_guard")]
     pub privacy_password_guard: bool,
+    #[serde(default = "default_tail_key_mode")]
+    pub tail_key_mode: String,
+    #[serde(default = "default_tail_key_ids")]
+    pub tail_key_ids: Vec<String>,
+    #[serde(default = "default_obs_enabled")]
+    pub obs_enabled: bool,
+    #[serde(default = "default_obs_port")]
+    pub obs_port: u16,
+    #[serde(default = "default_obs_hide_pet")]
+    pub obs_hide_pet: bool,
+    #[serde(default)]
+    pub live_capture_enabled: bool,
+    #[serde(default = "default_live_chroma_color")]
+    pub live_chroma_color: String,
+    #[serde(default)]
+    pub live_hide_pet: bool,
+    #[serde(default = "default_render_mode")]
+    pub render_mode: String,
+    #[serde(default = "default_collar_color")]
+    pub collar_color: String,
+    #[serde(default = "default_headphone_mode")]
+    pub headphone_mode: String,
     #[serde(default = "default_fps_cap")]
     pub fps_cap: u16,
     #[serde(default = "default_language")]
@@ -119,12 +279,27 @@ impl Default for AppSettings {
             opacity: default_opacity(),
             always_on_top: true,
             click_through_locked: false,
+            show_key_bubbles: true,
             sound_enabled: true,
+            typing_sound_enabled: false,
             autostart: false,
             cat_breed: default_cat_breed(),
             mcp_enabled: default_mcp_enabled(),
             mcp_port: default_mcp_port(),
+            keyboard_layout: default_keyboard_layout(),
+            keyboard_orientation: default_keyboard_orientation(),
             privacy_password_guard: default_privacy_password_guard(),
+            tail_key_mode: default_tail_key_mode(),
+            tail_key_ids: default_tail_key_ids(),
+            obs_enabled: default_obs_enabled(),
+            obs_port: default_obs_port(),
+            obs_hide_pet: default_obs_hide_pet(),
+            live_capture_enabled: false,
+            live_chroma_color: default_live_chroma_color(),
+            live_hide_pet: false,
+            render_mode: default_render_mode(),
+            collar_color: default_collar_color(),
+            headphone_mode: default_headphone_mode(),
             fps_cap: default_fps_cap(),
             language: default_language(),
         }
@@ -167,6 +342,12 @@ pub fn load_settings() -> AppSettings {
         if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
             parsed.scale = parsed.scale.clamp(0.20, 1.50);
             parsed.opacity = normalize_opacity(parsed.opacity);
+            parsed.tail_key_mode = normalize_tail_key_mode(&parsed.tail_key_mode);
+            parsed.tail_key_ids = normalize_tail_key_ids(&parsed.tail_key_ids);
+            parsed.render_mode = normalize_render_mode(&parsed.render_mode);
+            parsed.live_chroma_color = normalize_live_chroma_color(&parsed.live_chroma_color);
+            parsed.collar_color = normalize_collar_color(&parsed.collar_color);
+            parsed.headphone_mode = normalize_headphone_mode(&parsed.headphone_mode);
             parsed.fps_cap = normalize_fps_cap(parsed.fps_cap);
             parsed.language = normalize_language(&parsed.language);
             // dsh-pet v2.0: command-line port override wins over the persisted value so the
@@ -407,6 +588,123 @@ pub fn create_desktop_shortcut() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_key_mode_normalizes_safely() {
+        assert_eq!(normalize_tail_key_mode("smart"), "smart");
+        assert_eq!(normalize_tail_key_mode(" CUSTOM "), "custom");
+        assert_eq!(normalize_tail_key_mode("edge"), "edge");
+        assert_eq!(normalize_tail_key_mode("OFF"), "off");
+        assert_eq!(normalize_tail_key_mode("invalid"), "smart");
+    }
+
+    #[test]
+    fn tail_key_ids_dedupes_and_sanitizes() {
+        let raw = vec![
+            "Enter".to_string(),
+            " enter ".to_string(),
+            "NP_0".to_string(),
+            "bad-key!$".to_string(),
+            "".to_string(),
+        ];
+        assert_eq!(
+            normalize_tail_key_ids(&raw),
+            vec!["enter".to_string(), "np_0".to_string(), "badkey".to_string()]
+        );
+    }
+
+    #[test]
+    fn legacy_settings_json_deserializes_with_tail_defaults() {
+        let legacy = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert_eq!(parsed.tail_key_mode, "smart");
+        assert_eq!(parsed.tail_key_ids, default_tail_key_ids());
+        assert!(!parsed.typing_sound_enabled);
+    }
+
+    #[test]
+    fn typing_sound_enabled_round_trips_camel_case() {
+        let raw = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "typingSoundEnabled": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(raw).expect("settings with typingSoundEnabled should parse");
+        assert!(parsed.typing_sound_enabled);
+
+        let serialized = serde_json::to_value(&parsed).expect("settings should serialize");
+        assert_eq!(serialized.get("typingSoundEnabled").and_then(|v| v.as_bool()), Some(true));
+
+        let round_tripped: AppSettings = serde_json::from_value(serialized).expect("round-trip should parse");
+        assert!(round_tripped.typing_sound_enabled);
+    }
+
+    #[test]
+    fn live_capture_defaults_normalize_and_round_trip() {
+        // Legacy JSON missing liveCapture* fields deserializes with safe defaults
+        let legacy = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy json should parse");
+        assert!(!parsed.live_capture_enabled);
+        assert_eq!(parsed.live_chroma_color, "blue");
+        assert!(!parsed.live_hide_pet);
+
+        // Normalization accepts blue / green / magenta case-insensitively and defaults to blue
+        assert_eq!(normalize_live_chroma_color("blue"), "blue");
+        assert_eq!(normalize_live_chroma_color(" GREEN "), "green");
+        assert_eq!(normalize_live_chroma_color("MaGeNtA"), "magenta");
+        assert_eq!(normalize_live_chroma_color("red"), "blue");
+        assert_eq!(normalize_live_chroma_color(""), "blue");
+
+        // CamelCase round-trip
+        let mut s = AppSettings::default();
+        s.live_capture_enabled = true;
+        s.live_chroma_color = normalize_live_chroma_color("MAGENTA");
+        s.live_hide_pet = true;
+
+        let serialized = serde_json::to_value(&s).expect("settings should serialize");
+        assert_eq!(
+            serialized.get("liveCaptureEnabled").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(
+            serialized.get("liveChromaColor").and_then(|v| v.as_str()),
+            Some("magenta")
+        );
+        assert_eq!(
+            serialized.get("liveHidePet").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        let round_tripped: AppSettings =
+            serde_json::from_value(serialized).expect("round-trip should parse");
+        assert!(round_tripped.live_capture_enabled);
+        assert_eq!(round_tripped.live_chroma_color, "magenta");
+        assert!(round_tripped.live_hide_pet);
+    }
 
     #[test]
     fn opacity_defaults_normalize_and_round_trip() {
