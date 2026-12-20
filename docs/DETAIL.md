@@ -4,9 +4,9 @@
 
 ## 功能
 
-### v2.3.0 精简：移除 3D / 装扮与画面设置 / 耳机 / OBS 直播源 / 直播伴侣捕获窗
+### v3.0.0 精简版：移除 3D / 装扮与画面设置 / 耳机 / OBS 直播源 / 直播伴侣捕获窗
 
-在 v2.3.0（菜单窗口关闭即销毁）基础上做纯减法（保留全部打字键鼠联动、键盘/鼠标绘制、按键气泡、尾巴拍键与其它功能）：
+v3.0.0 为正式发布的精简大版本，在 v2.3.0「菜单窗口关闭即销毁」基础上做纯减法，保留全部打字键鼠联动、键盘/鼠标绘制、按键气泡、尾巴拍键与其它功能：
 
 - **删除 3D 引擎**：删掉 catEngine3d.ts / keyboard3d.ts / furShader3d.ts，前端只保留 2D Canvas 引擎；package.json 移除 three 依赖；vite 移除 obs.html 入口。
 - **删除装扮与画面设置**：移除渲染模式（2D/3D）、项圈铃铛、电竞耳机三项设置（menu.html / index.html / style.css / menuMain.ts / main.ts）。AppSettings 删除 renderMode、collarColor、headphoneMode。
