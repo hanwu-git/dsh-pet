@@ -948,17 +948,6 @@ export class PetEngine {
     this.wakeAction();
   }
 
-  public setHeadphones(active: boolean): void {
-    const next = Boolean(active);
-    if (next !== this.headphonesOn) {
-      this.headphonesOn = next;
-      if (next) {
-        this.headsetSpring.v += 2.2;
-      }
-      this.wakeAction();
-    }
-  }
-
   public setKeyboardConfig(layout: KeyboardLayoutId, orientation: KeyboardOrientation): void {
     const nextLayout: KeyboardLayoutId = layout === '108' ? '108' : '65';
     const nextOrientation: KeyboardOrientation = orientation === 'viewer' ? 'viewer' : 'cat';
@@ -1099,13 +1088,11 @@ export class PetEngine {
   private curiousSpring = new Spring(0, 3.8, 0.72);
   private crossSpring = new Spring(0, 1.9, 0.86);
   private deskHopSpring = new Spring(0, 9.2, 0.34);
-  private headsetSpring = new Spring(0, 5.4, 0.70);
   private scruffSpring = new Spring(0, 5.0, 0.72);
   private scruffSwingSpring = new Spring(0, 2.9, 0.24);
   private tailRecoilSpring = new Spring(0, 7.6, 0.42);
   private peekSpring = new Spring(0, 4.4, 0.72);
   private peekHoverSpring = new Spring(0, 5.8, 0.74);
-  private headphonesOn = false;
 
   // Alive cat emotional state machine: curious (laser-pointer eyes), sleepy loaf (Zzz), idle fidgets, cross (airplane ears + tail desk-thump!)
   private lastInputAt = performance.now();
@@ -1378,8 +1365,6 @@ export class PetEngine {
       (this.sleepAmount > 0.02 && this.sleepAmount < 0.98) ||
       (wakeElapsed >= 0 && wakeElapsed < 650) ||
       Math.abs(this.deskHopY) > 0.15 ||
-      Math.abs(this.headsetSpring.v) > 0.02 ||
-      Math.abs(this.headsetSpring.x - (this.headphonesOn ? 1 : 0)) > 0.01 ||
       this.fxParticles.some((fx) => fx.kind !== 'z');
     if (hasActiveAction) return 'action';
 
@@ -3159,7 +3144,6 @@ export class PetEngine {
     }
 
     this.deskHopY = this.deskHopSpring.step(0, dt);
-    this.headsetSpring.step(this.headphonesOn ? 1 : 0, dt);
 
     // Floating sleepy comic "Z" particles when asleep
     if (isCatMode && this.sleepAmount > 0.68 && now >= this.nextZAt) {
@@ -4447,7 +4431,6 @@ export class PetEngine {
       ctx.restore();
     };
 
-    this.drawHeadphonesBack(ctx);
     drawOneEar(-1, lTwitch);
     drawOneEar(1, rTwitch);
 
@@ -4524,202 +4507,14 @@ export class PetEngine {
 
     // 6) Expressive eyes (lemon-chartreuse for Black Cat / luminous sapphire-blue for Ragdoll!)
     this.drawEyes(ctx, wShift, -1);
-    this.drawHeadphonesFront(ctx);
 
     ctx.restore(); // end head
 
     ctx.restore();
   }
 
-  private getHeadphoneLedColors(): { ring: string; glow: string; mic: string } {
-    const rgbMix = 0.5 + 0.5 * Math.sin(this.elapsed * 2.3 + this.typingEnergy * 2.0);
-    const pulse = 0.88 + 0.12 * Math.sin(this.elapsed * 5.2) + this.typingEnergy * 0.14;
-    const t = rgbMix * 0.58;
-    const r = Math.min(255, Math.round((212 * (1 - t) + 61 * t) * pulse));
-    const g = Math.min(255, Math.round((245 * (1 - t) + 242 * t) * pulse));
-    const b = Math.min(255, Math.round((61 * (1 - t) + 232 * t) * pulse));
-    return {
-      ring: `rgb(${r}, ${g}, ${b})`,
-      glow: `rgba(${r}, ${g}, ${b}, 0.58)`,
-      mic: `rgba(82, 247, 212, ${(0.82 + 0.18 * Math.sin(this.elapsed * 3.8)).toFixed(2)})`,
-    };
-  }
-
   /** Pass 1 (behind ears): sleek arched padded gaming headband + titanium sliders! */
-  private drawHeadphonesBack(ctx: CanvasRenderingContext2D): void {
-    const hs = Math.max(0, Math.min(1.18, this.headsetSpring.x));
-    if (hs <= 0.015) return;
-
-    const settled = Math.min(1, hs);
-    const dropY = -(1 - settled) * 38;
-    const sc = 0.86 + 0.14 * settled + Math.max(0, hs - 1) * 0.12;
-
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, settled * 1.45);
-    ctx.translate(0, dropY);
-    ctx.scale(sc, sc);
-    ctx.shadowBlur =0; /* perf: no per-frame blur */
-    ctx.shadowOffsetY = 0;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    const traceArch = (inset = 0) => {
-      ctx.beginPath();
-      ctx.moveTo(-64 + inset * 0.7, 4);
-      ctx.bezierCurveTo(-66 + inset * 0.7, -34 + inset, -34, -56 + inset, 0, -56 + inset);
-      ctx.bezierCurveTo(34, -56 + inset, 66 - inset * 0.7, -34 + inset, 64 - inset * 0.7, 4);
-    };
-
-    // Subtle light specular outline so headband reads crisply even on pure Black Cat!
-    traceArch(0);
-    ctx.strokeStyle = '#6f7e99';
-    ctx.lineWidth = 12.2;
-    ctx.stroke();
-
-    // Matte-charcoal outer headband shell
-    traceArch(0);
-    ctx.strokeStyle = '#242a36';
-    ctx.lineWidth = 10.0;
-    ctx.stroke();
-
-    // Soft top satin highlight along crown
-    ctx.beginPath();
-    ctx.moveTo(-26, -54.2);
-    ctx.quadraticCurveTo(0, -58.5, 26, -54.2);
-    ctx.strokeStyle = 'rgba(216, 228, 248, 0.36)';
-    ctx.lineWidth = 2.0;
-    ctx.stroke();
-
-    // Plush under-crown inner foam pad
-    ctx.beginPath();
-    ctx.moveTo(-28, -48.5);
-    ctx.quadraticCurveTo(0, -52.5, 28, -48.5);
-    ctx.strokeStyle = '#3b4454';
-    ctx.lineWidth = 5.4;
-    ctx.stroke();
-
-    // Brushed-titanium lower side slider brackets
-    for (const s of [-1, 1] as const) {
-      ctx.beginPath();
-      ctx.moveTo(s * 62.5, -14);
-      ctx.lineTo(s * 64.0, 2);
-      ctx.strokeStyle = '#a2afc4';
-      ctx.lineWidth = 6.2;
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  }
-
   /** Pass 2 (in front of cheeks): plush over-ear cups, glowing LED rings & curved boom mic! */
-  private drawHeadphonesFront(ctx: CanvasRenderingContext2D): void {
-    const hs = Math.max(0, Math.min(1.18, this.headsetSpring.x));
-    if (hs <= 0.015) return;
-
-    const settled = Math.min(1, hs);
-    const dropY = -(1 - settled) * 38;
-    const sc = 0.86 + 0.14 * settled + Math.max(0, hs - 1) * 0.12;
-    const led = this.getHeadphoneLedColors();
-    const turnShift = this.faceTurnX * 0.25;
-
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, settled * 1.45);
-    ctx.translate(0, dropY);
-    ctx.scale(sc, sc);
-    ctx.shadowBlur =0; /* perf: no per-frame blur */
-    ctx.shadowOffsetY = 0;
-
-    for (const s of [-1, 1] as const) {
-      ctx.save();
-      ctx.translate(s * 60 + turnShift * 0.5, 5);
-      ctx.rotate(s * 0.09);
-
-      // Inner plush memory-foam cheek cushion
-      ctx.fillStyle = '#384050';
-      ctx.strokeStyle = '#1b1f29';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.ellipse(-s * 3.5, 0, 10.5, 19.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Domed matte-charcoal outer earcup shell
-      const cupGrad = ctx.createLinearGradient(-10, -18, 10, 18);
-      cupGrad.addColorStop(0.0, '#363e4f');
-      cupGrad.addColorStop(0.55, '#242934');
-      cupGrad.addColorStop(1.0, '#191d26');
-      ctx.fillStyle = cupGrad;
-      ctx.strokeStyle = '#8fa0bd';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.ellipse(s * 4.2, 0, 10.2, 18.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Reactive DSH Pet-lime / electric-cyan gaming LED ring!
-      ctx.save();
-      ctx.shadowColor = led.glow;
-      ctx.shadowBlur = 0; /* perf: no per-frame blur */
-      ctx.strokeStyle = led.ring;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.ellipse(s * 6.0, 0, 5.4, 11.4, 0, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = led.ring;
-      ctx.beginPath();
-      ctx.ellipse(s * 6.4, 0, 1.9, 2.8, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.restore();
-    }
-
-    // Sleek curved flexible boom microphone from left earcup (-X) curving beside lower cheek
-    const mx0 = -60 + turnShift * 0.5;
-    const mxTip = -22 + this.faceTurnX * 0.55;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#5c6980';
-    ctx.lineWidth = 4.6;
-    ctx.beginPath();
-    ctx.moveTo(mx0, 14);
-    ctx.quadraticCurveTo(mx0 + 6, 29, mxTip, 23);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#1f242f';
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.moveTo(mx0, 14);
-    ctx.quadraticCurveTo(mx0 + 6, 29, mxTip, 23);
-    ctx.stroke();
-
-    // Metallic swivel joint on earcup
-    ctx.fillStyle = '#a2afc4';
-    ctx.beginPath();
-    ctx.arc(mx0, 14, 3.0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Plush charcoal foam windscreen capsule + glowing mic-live indicator dot
-    ctx.fillStyle = '#333b4a';
-    ctx.strokeStyle = '#73829c';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.ellipse(mxTip + 2.5, 22.4, 5.6, 3.8, -0.22, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = led.mic;
-    ctx.shadowColor = led.mic;
-    ctx.shadowBlur = 0; /* perf: no per-frame blur */
-    ctx.beginPath();
-    ctx.arc(mxTip + 6.2, 21.5, 1.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    ctx.restore();
-  }
-
   /** Expressive kitten "ω"-lipped yawn anchored strictly BELOW the nose with nestled pink tongue, or tiny groom lick tongue! */
   private drawYawnOrLickMouth(ctx: CanvasRenderingContext2D, cx: number, rimColor: string): void {
     if (this.yawnAmount > 0.04) {
@@ -6518,7 +6313,6 @@ export class PetEngine {
       ctx.restore();
     };
 
-    this.drawHeadphonesBack(ctx);
     drawCustomEar(-1, lTwitch);
     drawCustomEar(1, rTwitch);
 
@@ -6665,7 +6459,6 @@ export class PetEngine {
     }
 
     this.drawCustomEyes(ctx, s, wShift, -1 + contour.eyeOffsetY * 11.0);
-    this.drawHeadphonesFront(ctx);
 
     ctx.restore();
     ctx.restore();

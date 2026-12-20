@@ -4,6 +4,19 @@
 
 ## 功能
 
+### v2.3.0 精简：移除 3D / 装扮与画面设置 / 耳机 / OBS 直播源 / 直播伴侣捕获窗
+
+在 v2.3.0（菜单窗口关闭即销毁）基础上做纯减法（保留全部打字键鼠联动、键盘/鼠标绘制、按键气泡、尾巴拍键与其它功能）：
+
+- **删除 3D 引擎**：删掉 catEngine3d.ts / keyboard3d.ts / furShader3d.ts，前端只保留 2D Canvas 引擎；package.json 移除 three 依赖；vite 移除 obs.html 入口。
+- **删除装扮与画面设置**：移除渲染模式（2D/3D）、项圈铃铛、电竞耳机三项设置（menu.html / index.html / style.css / menuMain.ts / main.ts）。AppSettings 删除 renderMode、collarColor、headphoneMode。
+- **删除耳机支持**：catEngine.ts 删除 setHeadphones / headphonesOn / headsetSpring / drawHeadphonesBack / drawHeadphonesFront / getHeadphoneLedColors 及 pacing 引用。
+- **删除 OBS 透明直播源**：删除 obs.rs、obs.html、obsMain.ts、obs::* 调用（含 SSE 广播、OBS 菜单、get_obs_url 命令、state 转发）。
+- **删除直播伴侣捕获窗**：删除 sync_live_capture_window / close_live_capture_window / live_creating 及相关托盘菜单、状态字段（liveCaptureEnabled 等）。
+- **Rust 设置契约**：AppSettings 删去 obs/live/render/collar/headphone 相关共 11 个字段；旧 settings.json 的未知字段由 serde 自动忽略。Rust 单测 56 passed（privacy 交互测试照旧 skip）；前端 tsc 0 错误；冒烟 /health 200、伪 Host/Origin 403、/hook 200/403/415 全过；OBS 端口 27421 关闭。
+- **保留**：键盘/鼠标/打字联动与音效、按键气泡、尾巴拍键、隐私守卫、呼噜声、帧率、语言、MCP、拖动/peek/点击跳转。
+
+
 ### 进程与内存优化（2.3.0 新增）
 
 - **菜单窗口即时回收**：`lib.rs` 的 `SIDE_MENU_IDLE_DESTROY_SECS` 由 25 改为 0——菜单（设置面板）窗口关闭后立即销毁其隐藏的 WebView2 窗口，不再等 25 秒空闲宽限期才回收（每个隐藏菜单窗口对应约 35–55 MB 的渲染进程内存）。`schedule_side_menu_idle_destroy` 的 `menu_open / menu_creating / menu_close_gen` 守卫不变：关闭回调触发前若菜单已被重开，销毁会被跳过并复用仍存活的窗口，重开依旧即时，只有销毁已发生后才走新窗口创建。

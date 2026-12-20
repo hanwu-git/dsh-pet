@@ -19,7 +19,6 @@ import {
   type KeyboardLayoutId,
   type KeySpec,
 } from './keyboardLayout';
-import type { CollarColorId, PetEngine3D } from './catEngine3d';
 import {
   applyDomTranslations,
   isMacPlatform,
@@ -29,9 +28,6 @@ import {
   setActiveLocale,
   t,
 } from './i18n';
-
-type DesktopRenderMode = '2d' | '3d';
-type HeadphoneMode = 'auto' | 'on' | 'off';
 
 interface AppSettings {
   x: number | null;
@@ -52,15 +48,6 @@ interface AppSettings {
   privacyPasswordGuard: boolean;
   tailKeyMode: TailKeyMode;
   tailKeyIds: string[];
-  obsEnabled?: boolean;
-  obsPort?: number;
-  obsHidePet?: boolean;
-  liveCaptureEnabled?: boolean;
-  liveChromaColor?: 'blue' | 'green' | 'magenta';
-  liveHidePet?: boolean;
-  renderMode?: DesktopRenderMode;
-  collarColor?: CollarColorId;
-  headphoneMode?: HeadphoneMode;
   fpsCap?: number;
   language?: string;
 }
@@ -160,12 +147,6 @@ let settings: AppSettings = {
   privacyPasswordGuard: true,
   tailKeyMode: 'smart',
   tailKeyIds: [...DEFAULT_TAIL_KEY_IDS],
-  liveCaptureEnabled: false,
-  liveChromaColor: 'blue',
-  liveHidePet: false,
-  renderMode: '3d',
-  collarColor: 'none',
-  headphoneMode: 'off',
   fpsCap: 0,
   language: 'auto',
 };
@@ -173,11 +154,6 @@ let settings: AppSettings = {
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
 
 const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
-let canvas3d = document.getElementById('pet-canvas-3d') as HTMLCanvasElement;
-let canvas3dMouseDownListener: ((e: MouseEvent) => void) | null = null;
-let canvas3dContextMenuListener: ((e: MouseEvent) => void) | null = null;
-let canvas3dDblClickListener: (() => void) | null = null;
-let canvas3dDirty = false;
 let settingsPatchSeq = 0;
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
 const breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement;
@@ -205,27 +181,14 @@ engine.onDeepSleep = () => {
   void invoke('trim_idle_memory').catch(() => {});
 };
 
-// Lazy-loaded Three.js 3D engine (NEVER imported when user stays in 2D mode -> +0 MB overhead!)
-let engine3d: PetEngine3D | null = null;
-let loading3dPromise: Promise<void> | null = null;
-let dispose3dTimer: number | null = null;
-const IDLE_3D_DISPOSE_MS = 8000;
-let webgl3dUnavailable = false;
-// #292 backport (upstream v5.2.5): after a `webglcontextlost`, transient sleep/wake or
-// GPU driver resets can take a while to restore D3D11/WebGL. Retry engine creation with
-// this backoff BEFORE ever persisting a fallback out of 3D mode.
-let webglContextLostRecoveryAttempts = 0;
-let webglContextLostRecoveryTimer: number | null = null;
-const WEBGL_RECOVERY_BACKOFF_MS = [400, 1200, 2500] as const;
 let isWin7Ulw = false;
-let active3d = false;
 let privacyActive = false;
 let gameActive = false;
 
 const agentCompanion = new AgentCompanionController({
   bubbleEl: agentBubbleEl,
-  getTarget: () => (active3d && engine3d ? engine3d : engine),
-  is3DTarget: () => Boolean(active3d && engine3d),
+  getTarget: () => engine,
+  is3DTarget: () => false,
   allowSound: () => settings.soundEnabled !== false,
   // Bubble click → record the session on our OWN loopback server. The DSH plugin polls
   // GET /dsh/pending-nav and turns it into "open this conversation" in the web client.
@@ -239,261 +202,6 @@ const agentCompanion = new AgentCompanionController({
     }).catch(() => {});
   },
 });
-
-window.addEventListener('resize', () => engine3d?.resize());
-
-function bindCanvas3dListeners(el: HTMLCanvasElement): void {
-  if (canvas3dMouseDownListener) {
-    el.addEventListener('mousedown', canvas3dMouseDownListener);
-  }
-  if (canvas3dContextMenuListener) {
-    el.addEventListener('contextmenu', canvas3dContextMenuListener);
-  }
-  if (canvas3dDblClickListener) {
-    el.addEventListener('dblclick', canvas3dDblClickListener);
-  }
-  el.addEventListener('webglcontextlost', (ev) => {
-    ev.preventDefault();
-    if (el !== canvas3d) return;
-    canvas3dDirty = true;
-    if (engine3d) {
-      const dead = engine3d;
-      engine3d = null;
-      dead.stop();
-      if (active3d) {
-        active3d = false;
-        canvas3d.classList.add('hidden');
-        canvas.classList.remove('hidden');
-        engine.resize();
-        engine.start();
-      }
-      if (webglContextLostRecoveryTimer !== null) {
-        window.clearTimeout(webglContextLostRecoveryTimer);
-        webglContextLostRecoveryTimer = null;
-      }
-      // First recovery attempt after the context came back: a short grace period instead
-      // of the old fixed 300ms (which raced slow driver restores) (#292).
-      webglContextLostRecoveryAttempts = 1;
-      webglContextLostRecoveryTimer = window.setTimeout(() => {
-        webglContextLostRecoveryTimer = null;
-        if (wants3DNow() && !engine3d && !loading3dPromise) {
-          activateRenderEngine();
-        }
-      }, WEBGL_RECOVERY_BACKOFF_MS[0]);
-    }
-  });
-}
-
-function replaceCanvas3d(): HTMLCanvasElement {
-  const old = canvas3d;
-  if (canvas3dMouseDownListener) {
-    old.removeEventListener('mousedown', canvas3dMouseDownListener);
-  }
-  if (canvas3dContextMenuListener) {
-    old.removeEventListener('contextmenu', canvas3dContextMenuListener);
-  }
-  if (canvas3dDblClickListener) {
-    old.removeEventListener('dblclick', canvas3dDblClickListener);
-  }
-  const fresh = document.createElement('canvas');
-  fresh.id = 'pet-canvas-3d';
-  fresh.className = old.className;
-  fresh.style.opacity = old.style.opacity;
-  fresh.classList.remove('pet-hover', 'pet-dragging');
-  old.replaceWith(fresh);
-  canvas3d = fresh;
-  canvas3dDirty = false;
-  bindCanvas3dListeners(fresh);
-  return fresh;
-}
-
-function disposeEngine3D(): void {
-  if (!engine3d) return;
-  const old = engine3d;
-  engine3d = null;
-  active3d = false;
-  old.dispose();
-  // Calling forceContextLoss() permanently loses the old <canvas>'s WebGL context per spec;
-  // immediately swap in a brand-new <canvas id="pet-canvas-3d"> so switching back to 3D
-  // always acquires a fresh WebGL2 context while the old canvas & GPU buffers are GC'd.
-  replaceCanvas3d();
-  canvas3d.classList.add('hidden');
-}
-
-function cancelPending3dDispose(): void {
-  if (dispose3dTimer !== null) {
-    window.clearTimeout(dispose3dTimer);
-    dispose3dTimer = null;
-  }
-}
-
-function schedule3dDisposeIf2D(): void {
-  cancelPending3dDispose();
-  if (!engine3d || active3d || tailPickerOpen || wants3DNow()) return;
-  dispose3dTimer = window.setTimeout(() => {
-    dispose3dTimer = null;
-    if (engine3d && !active3d && !tailPickerOpen && !wants3DNow()) {
-      disposeEngine3D();
-      void invoke('trim_idle_memory').catch(() => {});
-    }
-  }, IDLE_3D_DISPOSE_MS);
-}
-
-function shouldWearHeadphonesNow(): boolean {
-  if (settings.catBreed === 'dafeiyu') return false;
-  const hm: HeadphoneMode =
-    settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
-      ? settings.headphoneMode
-      : 'off';
-  if (hm === 'on') return true;
-  if (hm === 'off') return false;
-  return gameActive;
-}
-
-function wants3DNow(): boolean {
-  return (
-    settings.renderMode !== '2d' &&
-    settings.catBreed !== 'dafeiyu' &&
-    !tailPickerOpen &&
-    !isWin7Ulw &&
-    !webgl3dUnavailable
-  );
-}
-
-function syncEngine3DState(): void {
-  if (!engine3d) return;
-  const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
-  const kbLayout: KeyboardLayoutId = settings.keyboardLayout === '108' ? '108' : '65';
-  const kbOrient: KeyboardOrientation = settings.keyboardOrientation === 'viewer' ? 'viewer' : 'cat';
-  const tailMode: TailKeyMode =
-    settings.tailKeyMode === 'custom' ||
-    settings.tailKeyMode === 'edge' ||
-    settings.tailKeyMode === 'off'
-      ? settings.tailKeyMode
-      : 'smart';
-  const tailIds = Array.isArray(settings.tailKeyIds) ? settings.tailKeyIds : [...DEFAULT_TAIL_KEY_IDS];
-  const collar: CollarColorId =
-    settings.collarColor === 'red' ||
-    settings.collarColor === 'blue' ||
-    settings.collarColor === 'pink' ||
-    settings.collarColor === 'green'
-      ? settings.collarColor
-      : 'none';
-
-  engine3d.showKeyBubbles = settings.showKeyBubbles;
-  engine3d.setRenderStyle('3d');
-  if (activeCat) {
-    engine3d.setCatSkin(activeCat);
-  }
-  engine3d.setCollar(collar);
-  engine3d.setHeadphones(shouldWearHeadphonesNow());
-  engine3d.setGameActive(gameActive);
-  engine3d.setKeyboardConfig(kbLayout, kbOrient);
-  engine3d.setTailKeyConfig(tailMode, tailIds);
-  engine3d.setPrivacyMode(privacyActive);
-  engine3d.setFpsCap(settings.fpsCap === 30 ? 30 : 0);
-  engine3d.setPeekEdge(engine.getPeekEdge());
-  engine3d.resize();
-}
-
-function activateRenderEngine(): void {
-  const want3d = wants3DNow();
-  if (!want3d) {
-    if (active3d) {
-      engine3d?.stop();
-      canvas3d.classList.add('hidden');
-      canvas.classList.remove('hidden');
-      engine.resize();
-      engine.start();
-      active3d = false;
-    }
-    schedule3dDisposeIf2D();
-    return;
-  }
-
-  cancelPending3dDispose();
-
-  if (engine3d && engine3d.isContextLost()) {
-    disposeEngine3D();
-  }
-
-  if (engine3d) {
-    syncEngine3DState();
-    if (!active3d) {
-      engine.stop();
-      engine.releaseCachedResources();
-      canvas.classList.add('hidden');
-      canvas3d.classList.remove('hidden');
-      engine3d.resize();
-      engine3d.start();
-      active3d = true;
-    }
-    return;
-  }
-
-  if (!loading3dPromise) {
-    if (canvas3dDirty) {
-      replaceCanvas3d();
-    }
-    loading3dPromise = import('./catEngine3d')
-      .then(({ PetEngine3D }) => {
-        if (canvas3dDirty) {
-          replaceCanvas3d();
-        }
-        const created = new PetEngine3D(canvas3d, { embedded: false });
-        if (created.isContextLost()) {
-          created.dispose();
-          replaceCanvas3d();
-          throw new Error('WebGL context lost immediately after creation');
-        }
-        engine3d = created;
-        webglContextLostRecoveryAttempts = 0;
-        if (webglContextLostRecoveryTimer !== null) {
-          window.clearTimeout(webglContextLostRecoveryTimer);
-          webglContextLostRecoveryTimer = null;
-        }
-        engine3d.onDeepSleep = () => {
-          void invoke('trim_idle_memory').catch(() => {});
-        };
-        activateRenderEngine();
-      })
-      .catch((err) => {
-        console.warn('3D WebGL unavailable, keeping 2D mode:', err);
-        active3d = false;
-        replaceCanvas3d();
-        canvas3d.classList.add('hidden');
-        canvas.classList.remove('hidden');
-        // During transient post-`webglcontextlost` recovery (#292), keep rendering 2D
-        // temporarily and retry with backoff BEFORE persisting a fallback out of 3D.
-        if (
-          webglContextLostRecoveryAttempts > 0 &&
-          webglContextLostRecoveryAttempts < WEBGL_RECOVERY_BACKOFF_MS.length
-        ) {
-          const delayMs = WEBGL_RECOVERY_BACKOFF_MS[webglContextLostRecoveryAttempts];
-          webglContextLostRecoveryAttempts += 1;
-          if (webglContextLostRecoveryTimer !== null) {
-            window.clearTimeout(webglContextLostRecoveryTimer);
-          }
-          webglContextLostRecoveryTimer = window.setTimeout(() => {
-            webglContextLostRecoveryTimer = null;
-            if (wants3DNow() && !engine3d && !loading3dPromise) {
-              activateRenderEngine();
-            }
-          }, delayMs);
-          engine.resize();
-          engine.start();
-          return;
-        }
-        webglContextLostRecoveryAttempts = 0;
-        webgl3dUnavailable = true;
-        engine.resize();
-        engine.start();
-      })
-      .finally(() => {
-        loading3dPromise = null;
-      });
-  }
-}
 
 function formatBreedPillLabel(cat: CatSkinConfig): string {
   const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
@@ -566,7 +274,6 @@ function applyPetOpacity(opacityVal: number | undefined): void {
   // SourceConstantAlpha, so keep the offscreen 2D canvas opaque to preserve alpha precision.
   const cssOpacity = isWin7Ulw ? '1' : clamped.toFixed(3);
   canvas.style.opacity = cssOpacity;
-  canvas3d.style.opacity = cssOpacity;
 }
 
 let adminStatus: { supported: boolean; elevated: boolean } = { supported: false, elevated: false };
@@ -643,41 +350,6 @@ function syncMenuUI(): void {
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
   renderBreedPills();
 
-  const renderMode: DesktopRenderMode = settings.renderMode === '2d' ? '2d' : '3d';
-  const collarColor: CollarColorId =
-    settings.collarColor === 'red' ||
-    settings.collarColor === 'blue' ||
-    settings.collarColor === 'pink' ||
-    settings.collarColor === 'green'
-      ? settings.collarColor
-      : 'none';
-  document.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
-  });
-  document.querySelectorAll<HTMLButtonElement>('[data-collar]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.collar === collarColor);
-  });
-  const renderModeRowEl = document.getElementById('render-mode-row');
-  if (renderModeRowEl) {
-    renderModeRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
-  }
-  const collarRowEl = document.getElementById('collar-row');
-  if (collarRowEl) {
-    collarRowEl.classList.toggle('hidden', renderMode === '2d' || settings.catBreed === 'dafeiyu');
-  }
-
-  const headphoneMode: HeadphoneMode =
-    settings.headphoneMode === 'auto' || settings.headphoneMode === 'on'
-      ? settings.headphoneMode
-      : 'off';
-  document.querySelectorAll<HTMLButtonElement>('[data-headphonemode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.headphonemode === headphoneMode);
-  });
-  const headphoneRowEl = document.getElementById('headphone-row');
-  if (headphoneRowEl) {
-    headphoneRowEl.classList.toggle('hidden', settings.catBreed === 'dafeiyu');
-  }
-
   const headerEl = document.getElementById('menu-header');
   if (headerEl && activeCat) {
     headerEl.textContent = formatHeaderCatName(activeCat);
@@ -692,17 +364,14 @@ function syncMenuUI(): void {
   const fpsCapNum = settings.fpsCap === 30 ? 30 : 0;
   engine.showKeyBubbles = settings.showKeyBubbles;
   engine.setCatAppearance(activeCat?.id || 'black', activeCat);
-  engine.setHeadphones(shouldWearHeadphonesNow());
   engine.setKeyboardConfig(kbLayout, kbOrient);
   engine.setTailKeyConfig(tailMode, tailIds);
   engine.setFpsCap(fpsCapNum);
-  engine3d?.setFpsCap(fpsCapNum);
   if (!sliderDragging) {
     engine.setRenderScale(settings.scale);
   }
   catAudio.setEnabled(settings.soundEnabled);
   catAudio.setTypingSoundEnabled(Boolean(settings.typingSoundEnabled));
-  activateRenderEngine();
   if (tailPickerOpen) syncTailPickerSelection();
 }
 
@@ -803,7 +472,6 @@ function closeTailPicker(): void {
   canvas.classList.remove('tail-key-hover');
   engine.setTailPickerActive(false);
   syncTailPickerBounds();
-  activateRenderEngine();
   syncWin7OverlayFn?.(false);
 }
 
@@ -877,14 +545,6 @@ async function confirmTailPicker(): Promise<void> {
 }
 
 async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
-  if (patch.renderMode === '3d') {
-    webgl3dUnavailable = false;
-    webglContextLostRecoveryAttempts = 0;
-    if (webglContextLostRecoveryTimer !== null) {
-      window.clearTimeout(webglContextLostRecoveryTimer);
-      webglContextLostRecoveryTimer = null;
-    }
-  }
   const seq = ++settingsPatchSeq;
   settings = { ...settings, ...patch };
   syncMenuUI();
@@ -1329,16 +989,7 @@ async function bootstrap(): Promise<void> {
 
   await listen<AppSettings>('dshpet-settings', (ev) => {
     const prevLock = lastKnownLockState;
-    const prevRenderMode = settings.renderMode;
     settings = ev.payload;
-    if (prevRenderMode === '2d' && settings.renderMode !== '2d') {
-      webgl3dUnavailable = false;
-      webglContextLostRecoveryAttempts = 0;
-      if (webglContextLostRecoveryTimer !== null) {
-        window.clearTimeout(webglContextLostRecoveryTimer);
-        webglContextLostRecoveryTimer = null;
-      }
-    }
     lastKnownLockState = settings.clickThroughLocked;
     syncMenuUI();
     if (prevLock !== null && prevLock !== settings.clickThroughLocked) {
@@ -1439,30 +1090,24 @@ async function bootstrap(): Promise<void> {
         if (!p.repeat && settings.typingSoundEnabled) {
           catAudio.playKeyDown(p.vk, computeKeySoundPan(p.vk));
         }
-        if (active3d && engine3d) engine3d.onKeyDown(p.vk, p.repeat);
-        else engine.onKeyDown(p.vk, p.repeat);
+        engine.onKeyDown(p.vk, p.repeat);
         break;
       case 'keyUp':
         if (!tailPickerOpen && settings.typingSoundEnabled) {
           catAudio.playKeyUp(p.vk, computeKeySoundPan(p.vk));
         }
-        if (active3d || tailPickerOpen) engine3d?.onKeyUp(p.vk);
-        if (!active3d) {
-          engine.onKeyUp(p.vk);
-        }
+        engine.onKeyUp(p.vk);
         break;
       case 'mouseMove': {
-        if (canvas.classList.contains('pet-dragging') || canvas3d.classList.contains('pet-dragging')) {
+        if (canvas.classList.contains('pet-dragging')) {
           const prevX = lastDragGlobalX;
           lastDragGlobalX = p.nx;
           if (prevX !== null) {
             const vx = (p.nx - prevX) * 68;
-            if (active3d && engine3d) engine3d.updateDragVelocity(vx);
-            else engine.updateDragVelocity(vx);
+            engine.updateDragVelocity(vx);
           }
         }
-        if (active3d && engine3d) engine3d.onGlobalMouseMove(p.nx, p.ny);
-        else engine.onGlobalMouseMove(p.nx, p.ny);
+        engine.onGlobalMouseMove(p.nx, p.ny);
         break;
       }
       case 'mouseDown':
@@ -1470,8 +1115,7 @@ async function bootstrap(): Promise<void> {
         if (settings.typingSoundEnabled) {
           catAudio.playMouseDown(p.button);
         }
-        if (active3d && engine3d) engine3d.onMouseDown(p.button);
-        else engine.onMouseDown(p.button);
+        engine.onMouseDown(p.button);
         break;
       case 'mouseUp':
         if (p.button === 'left') {
@@ -1481,16 +1125,13 @@ async function bootstrap(): Promise<void> {
         if (settings.typingSoundEnabled) {
           catAudio.playMouseUp(p.button);
         }
-        if (active3d && engine3d) engine3d.onMouseUp(p.button);
-        else engine.onMouseUp(p.button);
+        engine.onMouseUp(p.button);
         break;
       case 'mouseWheel':
-        if (active3d && engine3d) engine3d.onMouseWheel();
-        else engine.onMouseWheel();
+        engine.onMouseWheel();
         break;
       case 'privacyTyping':
-        if (active3d && engine3d) engine3d.onPrivacyTyping();
-        else engine.onPrivacyTyping();
+        engine.onPrivacyTyping();
         break;
     }
   });
@@ -1498,7 +1139,6 @@ async function bootstrap(): Promise<void> {
   await listen<boolean>('dshpet-privacy', (ev) => {
     privacyActive = Boolean(ev.payload);
     engine.setPrivacyMode(privacyActive);
-    engine3d?.setPrivacyMode(privacyActive);
     agentCompanion.setPrivacyMode(privacyActive);
   });
 
@@ -1510,14 +1150,12 @@ async function bootstrap(): Promise<void> {
     const raw = ev.payload;
     const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
     engine.setPeekEdge(edge);
-    engine3d?.setPeekEdge(edge);
   });
 
   await listen<string>('dshpet-peek-preview', (ev) => {
     const raw = ev.payload;
     const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
     engine.setPeekPreview(edge);
-    engine3d?.setPeekPreview(edge);
   });
 
   await listen<boolean>('dshpet-native-drag', (ev) => {
@@ -1529,44 +1167,29 @@ async function bootstrap(): Promise<void> {
       cancelPendingTapVsDrag?.();
       lastDragGlobalX = null;
       canvas.classList.add('pet-dragging');
-      canvas3d.classList.add('pet-dragging');
       engine.setPeekPreview('none');
-      engine3d?.setPeekPreview('none');
-      if (engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+      if (engine.getPeekEdge() !== 'none') {
         engine.setPeekEdge('none');
-        engine3d?.setPeekEdge('none');
       }
-      if (active3d && engine3d) engine3d.setDragging(true);
-      else engine.setDragging(true);
+      engine.setDragging(true);
     } else if (!dragInFlight) {
       lastDragGlobalX = null;
       canvas.classList.remove('pet-dragging');
-      canvas3d.classList.remove('pet-dragging');
       engine.setDragging(false);
-      engine3d?.setDragging(false);
       engine.onMouseUp('left');
-      engine3d?.onMouseUp('left');
     }
   });
 
   try {
     gameActive = await invoke<boolean>('get_game_active');
-    const wearNow = shouldWearHeadphonesNow();
     engine.setGameActive(gameActive);
-    engine3d?.setGameActive(gameActive);
-    engine.setHeadphones(wearNow);
-    engine3d?.setHeadphones(wearNow);
   } catch {
     // non-Tauri or older backend
   }
 
   await listen<{ active?: boolean; gameName?: string | null; needsAdmin?: boolean }>('dshpet-game-active', (ev) => {
     gameActive = Boolean(ev.payload?.active);
-    const wearNow = shouldWearHeadphonesNow();
     engine.setGameActive(gameActive);
-    engine3d?.setGameActive(gameActive);
-    engine.setHeadphones(wearNow);
-    engine3d?.setHeadphones(wearNow);
 
     if (
       isWindowsPlatform() &&
@@ -1589,14 +1212,12 @@ async function bootstrap(): Promise<void> {
   await listen<WindowCursorInfo>('dshpet-cursor', (ev) => {
     const c = ev.payload;
     altOverride = Boolean(c.altOverride);
-    if (active3d && engine3d) engine3d.onWindowCursor(c.relX, c.relY, c.overCat);
-    else engine.onWindowCursor(c.relX, c.relY, c.overCat);
+    engine.onWindowCursor(c.relX, c.relY, c.overCat);
     const interactive = !settings.clickThroughLocked || altOverride;
     const petHover = c.overCat && interactive;
     if (petHover !== lastPetHover) {
       lastPetHover = petHover;
       canvas.classList.toggle('pet-hover', petHover);
-      canvas3d.classList.toggle('pet-hover', petHover);
     }
   });
 
@@ -1639,20 +1260,15 @@ async function bootstrap(): Promise<void> {
     dragInFlight = true;
     lastDragGlobalX = null;
     canvas.classList.add('pet-dragging');
-    canvas3d.classList.add('pet-dragging');
     // Pulling from edge immediately pops out of peek mode into scruffed drag for BOTH cats and dafeiyu!
     // Let backend `start_pet_drag` (Win/macOS) or `wait_linux_drag_end` (Linux X11) atomically read & clear
     // `state.peek_edge` so `pulled_from_edge` suppression has zero IPC race conditions.
-    const wasPeeking =
-      engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none';
+    const wasPeeking = engine.getPeekEdge() !== 'none';
     engine.setPeekPreview('none');
-    engine3d?.setPeekPreview('none');
     if (wasPeeking) {
       engine.setPeekEdge('none');
-      engine3d?.setPeekEdge('none');
     }
-    if (active3d && engine3d) engine3d.setDragging(true);
-    else engine.setDragging(true);
+    engine.setDragging(true);
     let usedFallbackDrag = false;
     try {
       if (usesNativeDrag) {
@@ -1687,11 +1303,8 @@ async function bootstrap(): Promise<void> {
       dragInFlight = false;
       lastDragGlobalX = null;
       canvas.classList.remove('pet-dragging');
-      canvas3d.classList.remove('pet-dragging');
       engine.setDragging(false);
-      engine3d?.setDragging(false);
       engine.onMouseUp('left');
-      engine3d?.onMouseUp('left');
       if (usedFallbackDrag) {
         void invoke('set_dragging', { dragging: false });
       }
@@ -1699,7 +1312,6 @@ async function bootstrap(): Promise<void> {
         .then((raw) => {
           const edge: PeekEdge = raw === 'left' || raw === 'right' ? raw : 'none';
           engine.setPeekEdge(edge);
-          engine3d?.setPeekEdge(edge);
           return invoke('save_window_pos');
         })
         .catch(() => {
@@ -1730,13 +1342,9 @@ async function bootstrap(): Promise<void> {
     // On Linux, startDragging() must fire synchronously inside mousedown,
     // so only intercept direct taps on the crisp nose/tail hotspots; everywhere else drags immediately.
     if (!usesNativeDrag) {
-      const zone =
-        active3d && engine3d
-          ? engine3d.hitTestCatZoneAtClientPoint(downX, downY)
-          : engine.hitTestCatZoneAtClientPoint(downX, downY);
+      const zone = engine.hitTestCatZoneAtClientPoint(downX, downY);
       if (zone === 'nose' || zone === 'tail') {
-        if (active3d && engine3d) engine3d.onCatTapAtClientPoint(downX, downY);
-        else engine.onCatTapAtClientPoint(downX, downY);
+        engine.onCatTapAtClientPoint(downX, downY);
         return;
       }
       await runPetWindowDrag();
@@ -1784,8 +1392,7 @@ async function bootstrap(): Promise<void> {
       const dt = performance.now() - downAt;
       const dist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
       if (dist < DRAG_THRESHOLD_PX && dt <= TAP_MAX_MS) {
-        if (active3d && engine3d) engine3d.onCatTapAtClientPoint(downX, downY);
-        else engine.onCatTapAtClientPoint(downX, downY);
+        engine.onCatTapAtClientPoint(downX, downY);
       }
     };
 
@@ -1801,7 +1408,6 @@ async function bootstrap(): Promise<void> {
     window.addEventListener('mouseup', onUp);
     holdTimer = window.setTimeout(beginDrag, TAP_MAX_MS);
   };
-  canvas3dMouseDownListener = handleCanvasMouseDown;
   canvas.addEventListener('mousedown', handleCanvasMouseDown);
 
   // Right-click opens sleek dark glass settings menu (both 2D & 3D canvases!)
@@ -1814,18 +1420,14 @@ async function bootstrap(): Promise<void> {
     if (settings.clickThroughLocked && !altOverride && !e.altKey) return;
     openContextMenu(e.clientX, e.clientY);
   };
-  canvas3dContextMenuListener = handleCanvasContextMenu;
   canvas.addEventListener('contextmenu', handleCanvasContextMenu);
   const handleCanvasDblClick = () => {
-    if (engine.getPeekEdge() !== 'none' || (engine3d?.getPeekEdge() ?? 'none') !== 'none') {
+    if (engine.getPeekEdge() !== 'none') {
       engine.setPeekEdge('none');
-      engine3d?.setPeekEdge('none');
       void invoke('set_peek_edge', { edge: 'none' }).catch(() => {});
     }
   };
-  canvas3dDblClickListener = handleCanvasDblClick;
   canvas.addEventListener('dblclick', handleCanvasDblClick);
-  bindCanvas3dListeners(canvas3d);
 
   // Side menu window auto-closes on its own focus loss; do NOT close on main blur (clicking the menu blurs main!)
   window.addEventListener('keydown', (e) => {
@@ -1839,7 +1441,7 @@ async function bootstrap(): Promise<void> {
 
   menuEl.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-scale], [data-breed], [data-rendermode], [data-collar], [data-headphonemode], [data-kblayout], [data-kborient], [data-tailmode], [data-fpscap], [data-lang]',
+      '[data-action], [data-scale], [data-breed], [data-kblayout], [data-kborient], [data-tailmode], [data-fpscap], [data-lang]',
     );
     if (!target) return;
 
@@ -1852,30 +1454,6 @@ async function bootstrap(): Promise<void> {
     const langAttr = target.dataset.lang;
     if (langAttr) {
       void applySettingsPatch({ language: normalizeLanguageSetting(langAttr) });
-      return;
-    }
-
-    const headphoneAttr = target.dataset.headphonemode;
-    if (headphoneAttr === 'auto' || headphoneAttr === 'on' || headphoneAttr === 'off') {
-      void applySettingsPatch({ headphoneMode: headphoneAttr });
-      return;
-    }
-
-    const renderModeAttr = target.dataset.rendermode;
-    if (renderModeAttr === '2d' || renderModeAttr === '3d') {
-      void applySettingsPatch({ renderMode: renderModeAttr });
-      return;
-    }
-
-    const collarAttr = target.dataset.collar;
-    if (
-      collarAttr === 'none' ||
-      collarAttr === 'red' ||
-      collarAttr === 'blue' ||
-      collarAttr === 'pink' ||
-      collarAttr === 'green'
-    ) {
-      void applySettingsPatch({ collarColor: collarAttr });
       return;
     }
 
@@ -1984,8 +1562,7 @@ async function bootstrap(): Promise<void> {
     if (useWin7Ulw) {
       isWin7Ulw = true;
       applyPetOpacity(settings.opacity);
-      activateRenderEngine();
-      document.documentElement.classList.add('win7-ulw-mode');
+          document.documentElement.classList.add('win7-ulw-mode');
       const petCtx = canvas.getContext('2d');
       let win7Visible = true;
       let frameBusy = false;
@@ -2113,11 +1690,7 @@ async function bootstrap(): Promise<void> {
 
   // Issue #41 safety reminder: when click-through lock was persisted across restarts,
   // briefly show a one-click [解锁] toast so users can never feel trapped (even at 20%-36% scale).
-  if (
-    settings.clickThroughLocked &&
-    !(settings.obsEnabled && settings.obsHidePet) &&
-    !(settings.liveCaptureEnabled && settings.liveHidePet)
-  ) {
+  if (settings.clickThroughLocked) {
     showUpdateToast(formatLockedToastText(true), {
       showUnlock: true,
       autoHideMs: 5200,

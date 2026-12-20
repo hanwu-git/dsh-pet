@@ -2,7 +2,7 @@
   "name": "dsh-pet",
   "version": "2.3.0",
   "private": true,
-  "description": "Adorable transparent black cat desktop typing & mouse companion for Windows and macOS",
+  "description": "Adorable transparent black cat desktop companion for Windows and macOS",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,12 +15,10 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.2.0",
-    "three": "^0.187.0"
+    "@tauri-apps/api": "^2.2.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.2.7",
-    "@types/three": "^0.187.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.7"
   }

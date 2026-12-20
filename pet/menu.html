@@ -155,55 +155,6 @@
             </div>
           </section>
 
-          <!-- Card 3: Style & Visual Engine (Single-row inline controls) -->
-          <section class="menu-card" id="style-card">
-            <div class="card-head">
-              <span class="card-title" data-i18n="menu.section_style">装扮与画面</span>
-            </div>
-
-            <div class="setting-row" id="render-mode-row">
-              <span class="setting-label" data-i18n="menu.render_mode_short">渲染模式</span>
-              <div class="seg-control seg-2">
-                <button
-                  class="seg-btn active"
-                  data-rendermode="3d"
-                  data-i18n="menu.render_3d_short"
-                  data-i18n-title="menu.render_3d_title"
-                  type="button"
-                  title="Three.js 真 3D 体积光影手办"
-                >3D 立体</button>
-                <button
-                  class="seg-btn"
-                  data-rendermode="2d"
-                  data-i18n="menu.render_2d_short"
-                  data-i18n-title="menu.render_2d_title"
-                  type="button"
-                  title="经典 2D 矢量手绘，极简省电"
-                >2D 经典</button>
-              </div>
-            </div>
-
-            <div class="setting-row" id="collar-row">
-              <span class="setting-label" data-i18n="menu.collar_short">项圈铃铛</span>
-              <div class="collar-swatches" role="radiogroup" aria-label="Collar color">
-                <button class="collar-swatch swatch-none active" data-collar="none" data-i18n-title="menu.collar_none" title="无" aria-label="None" type="button"></button>
-                <button class="collar-swatch swatch-red" data-collar="red" data-i18n-title="menu.collar_red" title="红" aria-label="Red" type="button"></button>
-                <button class="collar-swatch swatch-blue" data-collar="blue" data-i18n-title="menu.collar_blue" title="蓝" aria-label="Blue" type="button"></button>
-                <button class="collar-swatch swatch-pink" data-collar="pink" data-i18n-title="menu.collar_pink" title="粉" aria-label="Pink" type="button"></button>
-                <button class="collar-swatch swatch-green" data-collar="green" data-i18n-title="menu.collar_green" title="绿" aria-label="Green" type="button"></button>
-              </div>
-            </div>
-
-            <div class="setting-row" id="headphone-row">
-              <span class="setting-label" data-i18n="menu.headphone_short">电竞耳机</span>
-              <div class="seg-control seg-3">
-                <button class="seg-btn active" data-headphonemode="off" data-i18n="menu.headphone_off" type="button">关闭</button>
-                <button class="seg-btn" data-headphonemode="auto" data-i18n="menu.headphone_auto_short" type="button">自动</button>
-                <button class="seg-btn" data-headphonemode="on" data-i18n="menu.headphone_on_short" type="button">常戴</button>
-              </div>
-            </div>
-          </section>
-
           <!-- Card 4: Typing & Mouse Sound (Default OFF, visible on Tab 1 for all pets) -->
           <section class="menu-card menu-card-compact" id="typing-sound-card">
             <button class="toggle-row" data-action="toggle-typing-sound" type="button" role="switch" aria-checked="false" id="sw-typing-sound">
@@ -405,68 +356,6 @@
             </div>
           </section>
 
-          <!-- Card 3: OBS Transparent Source (Collapsed when off, expands when enabled) -->
-          <section class="menu-card collapsible-card" id="obs-card">
-            <button class="toggle-row card-toggle-head" data-action="toggle-obs" type="button" role="switch" aria-checked="false" id="sw-obs">
-              <span class="toggle-label-wrap">
-                <svg class="section-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9"></circle>
-                  <circle cx="12" cy="12" r="3" fill="currentColor"></circle>
-                </svg>
-                <span class="toggle-label" data-i18n="menu.section_obs">OBS 透明直播源</span>
-                <span class="port-pill hidden" id="obs-port-pill">:27421</span>
-              </span>
-              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-            </button>
-            <div class="collapsible-body hidden" id="obs-card-body">
-              <button class="sub-action-btn obs-copy-full" data-action="copy-obs" id="btn-copy-obs" type="button">
-                <span data-i18n="menu.copy_obs_short">复制透明源地址</span>
-                <span class="menu-hint" id="obs-copy-hint" data-i18n="menu.obs_hint">免抠像</span>
-              </button>
-              <button class="toggle-row sub-toggle-row" data-action="toggle-obs-hide" type="button" role="switch" aria-checked="false" id="sw-obs-hide">
-                <span class="toggle-label" data-i18n="menu.obs_hide_pet">仅 OBS 显示（隐藏桌面猫）</span>
-                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-              </button>
-            </div>
-          </section>
-
-          <!-- Card 4: Live Companion Chroma Capture Window (Douyin / Huya / Bilibili / Kuaishou) -->
-          <section class="menu-card collapsible-card" id="live-card">
-            <button class="toggle-row card-toggle-head" data-action="toggle-live-capture" type="button" role="switch" aria-checked="false" id="sw-live">
-              <span class="toggle-label-wrap">
-                <svg class="section-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="2" y="4" width="20" height="14" rx="2.5"></rect>
-                  <path d="M8 20h8M12 18v2"></path>
-                </svg>
-                <span class="toggle-label" data-i18n="menu.section_live">直播伴侣捕获窗</span>
-              </span>
-              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-            </button>
-            <div class="collapsible-body hidden" id="live-card-body">
-              <div class="setting-row">
-                <span class="setting-label" data-i18n="menu.live_chroma_label">幕布颜色</span>
-                <div class="seg-control seg-3">
-                  <button class="seg-btn active" data-livechroma="blue" type="button">
-                    <span class="chroma-dot chroma-dot-blue" aria-hidden="true"></span>
-                    <span data-i18n="menu.live_chroma_blue">蓝幕</span>
-                  </button>
-                  <button class="seg-btn" data-livechroma="green" type="button">
-                    <span class="chroma-dot chroma-dot-green" aria-hidden="true"></span>
-                    <span data-i18n="menu.live_chroma_green">绿幕</span>
-                  </button>
-                  <button class="seg-btn" data-livechroma="magenta" type="button">
-                    <span class="chroma-dot chroma-dot-magenta" aria-hidden="true"></span>
-                    <span data-i18n="menu.live_chroma_magenta">品红</span>
-                  </button>
-                </div>
-              </div>
-              <button class="toggle-row sub-toggle-row" data-action="toggle-live-hide" type="button" role="switch" aria-checked="false" id="sw-live-hide">
-                <span class="toggle-label" data-i18n="menu.live_hide_pet">仅直播显示（隐藏桌面猫）</span>
-                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-              </button>
-              <div class="live-guide-hint" data-i18n="menu.live_guide_hint">窗口捕获选 DSH Pet Live → 开绿幕抠图</div>
-            </div>
-          </section>
         </div>
       </div>
 

@@ -1002,7 +1002,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_settings",
-            "description": "Read current DSH Pet desktop pet settings (active pet, 3D/2D mode, scale, bubbles, purr sound, typing sound, always-on-top, click-through lock, fpsCap, language, privacy guard, OBS, Live Capture window, MCP).",
+            "description": "Read current DSH Pet desktop pet settings (active pet, scale, opacity, purr/typing sound, bubbles, always-on-top, click-through lock, fpsCap, language, privacy guard, MCP).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1016,9 +1016,6 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "catBreed": { "type": "string" },
-                    "renderMode": { "type": "string", "enum": ["2d", "3d"], "description": "Visual engine mode: '2d' or '3d'." },
-                    "collarColor": { "type": "string", "enum": ["none", "red", "blue", "pink", "green"], "description": "Optional 3D collar & gold bell color." },
-                    "headphoneMode": { "type": "string", "enum": ["auto", "on", "off"], "description": "Gaming headset mode." },
                     "scale": { "type": "number", "minimum": 0.2, "maximum": 1.5 },
                     "opacity": { "type": "number", "minimum": 0.2, "maximum": 1.0, "description": "Desktop pet overall opacity from 0.2 (20%) to 1.0 (100%, default)." },
                     "keyboardLayout": { "type": "string", "enum": ["65", "108"] },
@@ -1036,12 +1033,6 @@ fn tool_definitions() -> Value {
                     "privacyPasswordGuard": { "type": "boolean" },
                     "fpsCap": { "type": "integer", "enum": [0, 30, 60], "description": "Frame rate cap: 0 (auto 60), 30 (eco), or 60." },
                     "language": { "type": "string", "enum": ["auto", "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR"] },
-                    "obsEnabled": { "type": "boolean" },
-                    "obsPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
-                    "obsHidePet": { "type": "boolean" },
-                    "liveCaptureEnabled": { "type": "boolean", "description": "Enable/open the borderless chroma-key capture window ('DSH Pet Live') for Live Companion Window Capture." },
-                    "liveChromaColor": { "type": "string", "enum": ["blue", "green", "magenta"], "description": "Chroma-key background color for the DSH Pet Live capture window ('blue', 'green', or 'magenta')." },
-                    "liveHidePet": { "type": "boolean", "description": "Hide the desktop pet while the DSH Pet Live capture window is active." },
                     "autostart": { "type": "boolean" }
                 }
             }
@@ -1260,15 +1251,6 @@ fn execute_tool(
             if let Some(opacity) = args.get("opacity").and_then(|v| v.as_f64()) {
                 s.opacity = crate::config::normalize_opacity(opacity);
             }
-            if let Some(rm) = args.get("renderMode").and_then(|v| v.as_str()) {
-                s.render_mode = crate::config::normalize_render_mode(rm);
-            }
-            if let Some(cc) = args.get("collarColor").and_then(|v| v.as_str()) {
-                s.collar_color = crate::config::normalize_collar_color(cc);
-            }
-            if let Some(hm) = args.get("headphoneMode").and_then(|v| v.as_str()) {
-                s.headphone_mode = crate::config::normalize_headphone_mode(hm);
-            }
             if let Some(layout) = args.get("keyboardLayout").and_then(|v| v.as_str()) {
                 s.keyboard_layout = crate::config::normalize_keyboard_layout(layout);
             }
@@ -1308,32 +1290,6 @@ fn execute_tool(
             }
             if let Some(lang) = args.get("language").and_then(|v| v.as_str()) {
                 s.language = crate::config::normalize_language(lang);
-            }
-            if let Some(b) = args.get("obsEnabled").and_then(|v| v.as_bool()) {
-                s.obs_enabled = b;
-                if !b {
-                    s.obs_hide_pet = false;
-                }
-            }
-            if let Some(port) = args.get("obsPort").and_then(|v| v.as_u64()) {
-                if (1024..=65535).contains(&port) {
-                    s.obs_port = port as u16;
-                }
-            }
-            if let Some(b) = args.get("obsHidePet").and_then(|v| v.as_bool()) {
-                s.obs_hide_pet = s.obs_enabled && b;
-            }
-            if let Some(b) = args.get("liveCaptureEnabled").and_then(|v| v.as_bool()) {
-                s.live_capture_enabled = b;
-                if !b {
-                    s.live_hide_pet = false;
-                }
-            }
-            if let Some(color) = args.get("liveChromaColor").and_then(|v| v.as_str()) {
-                s.live_chroma_color = crate::config::normalize_live_chroma_color(color);
-            }
-            if let Some(b) = args.get("liveHidePet").and_then(|v| v.as_bool()) {
-                s.live_hide_pet = s.live_capture_enabled && b;
             }
             if let Some(b) = args.get("autostart").and_then(|v| v.as_bool()) {
                 if set_windows_autostart(b).is_ok() {
@@ -2018,50 +1974,6 @@ mod tests {
         let mut cursor = BufReader::new(&wire[..]);
         let body = read_chunked_body(&mut cursor, 1024).unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), "{\"ok\": true}");
-    }
-
-    #[test]
-    fn update_settings_schema_includes_live_capture_fields() {
-        let tools = tool_definitions();
-        let arr = tools.as_array().expect("tool_definitions should be array");
-        let update = arr
-            .iter()
-            .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("update_settings"))
-            .expect("update_settings tool missing");
-        let props = update
-            .get("inputSchema")
-            .and_then(|s| s.get("properties"))
-            .expect("properties missing");
-        assert_eq!(
-            props
-                .get("liveCaptureEnabled")
-                .and_then(|p| p.get("type"))
-                .and_then(|t| t.as_str()),
-            Some("boolean")
-        );
-        assert_eq!(
-            props
-                .get("liveHidePet")
-                .and_then(|p| p.get("type"))
-                .and_then(|t| t.as_str()),
-            Some("boolean")
-        );
-        assert_eq!(
-            props
-                .get("opacity")
-                .and_then(|p| p.get("type"))
-                .and_then(|t| t.as_str()),
-            Some("number")
-        );
-        let chroma_enum: Vec<&str> = props
-            .get("liveChromaColor")
-            .and_then(|p| p.get("enum"))
-            .and_then(|e| e.as_array())
-            .expect("liveChromaColor enum missing")
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert_eq!(chroma_enum, vec!["blue", "green", "magenta"]);
     }
 
     // ---- Loopback hardening (upstream #163 backport) ----
