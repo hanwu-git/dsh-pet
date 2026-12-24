@@ -149,7 +149,10 @@ fn validate_mcp_request_headers(
 ///   the strict gate).
 /// - `Origin`, if present, MUST be either a loopback origin on `bound_port` or the Tauri
 ///   WebView2 origin (`tauri.localhost`) — the pet window legitimately posts navigations.
-/// - `Sec-Fetch-Site`, if present, MUST be `"same-origin"` or `"none"`.
+/// - `Sec-Fetch-Site`, if present, MUST be `"same-origin"`, `"none"` or `"cross-site"`.
+///   WebView2 fetches from the pet page (`tauri.localhost`) to `127.0.0.1:<port>` are
+///   cross-site by the Fetch spec, so bubble-click navigations arrive as `cross-site`;
+///   the Origin rule above is the real boundary here, not Sec-Fetch-Site.
 fn validate_dsh_route_headers(
     bound_port: u16,
     host: Option<&str>,
@@ -185,7 +188,10 @@ fn validate_dsh_route_headers(
     }
     if let Some(sfs) = sec_fetch_site {
         let s = sfs.trim();
-        if !s.eq_ignore_ascii_case("same-origin") && !s.eq_ignore_ascii_case("none") {
+        if !s.eq_ignore_ascii_case("same-origin")
+            && !s.eq_ignore_ascii_case("none")
+            && !s.eq_ignore_ascii_case("cross-site")
+        {
             return false;
         }
     }
@@ -2056,10 +2062,18 @@ mod tests {
         // DNS rebinding / missing Host: reject.
         assert!(!relaxed(Some("127.0.0.1:1234"), None, None));
         assert!(!relaxed(None, None, None));
-        // Web-page-driven Sec-Fetch-Site: reject.
-        assert!(!relaxed(
+        // WebView2 actually sends `Sec-Fetch-Site: cross-site` for the webview's own
+        // tauri.localhost → 127.0.0.1 navigations (fixed 2026-12-24: the old gate
+        // rejected them, silently killing bubble-click navigation).
+        assert!(relaxed(
             Some("127.0.0.1:27430"),
             Some("http://tauri.localhost"),
+            Some("cross-site")
+        ));
+        // Foreign origin + cross-site: still rejected (Origin is the boundary).
+        assert!(!relaxed(
+            Some("127.0.0.1:27430"),
+            Some("https://evil.example"),
             Some("cross-site")
         ));
     }

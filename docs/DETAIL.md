@@ -17,6 +17,13 @@ v3.0.0 为正式发布的精简大版本，在 v2.3.0「菜单窗口关闭即销
 - **保留**：键盘/鼠标/打字联动与音效、按键气泡、尾巴拍键、隐私守卫、呼噜声、帧率、语言、MCP、拖动/peek/点击跳转。
 
 
+### 气泡导航 403 修复（2026-12-24 第二轮）
+
+- **症状续**：上面「呼起修复」部署后，真实点击气泡仍然无效。CDP 活体诊断（WebView2 remote-debugging-port 接入宠物页面）定位：前端 mcpPort 正确（27430）、点击后 `fetch POST /dsh/navigate` **确实发出**、无 JS 报错——但引擎端 `nav-from-pet` 从未出现，导航从未入队。
+- **根因**：#163 HTTP 加固给 `/dsh/*` 路由的宽松门（`validate_dsh_route_headers`）要求 `Sec-Fetch-Site ∈ {same-origin, none}`。但宠物页面源是 `tauri.localhost`，对 `127.0.0.1:27430` 的 fetch 按 Fetch 规范属**跨站**，WebView2 实际发送 `Sec-Fetch-Site: cross-site` → 引擎 403 → 前端 `.catch(()=>{})` 静默吞掉。时间线吻合：#163 加固（12-20）之前真实点击可用（12-15 有成功日志），加固后全部失效。原单元测试甚至把 cross-site 被拒断言成了预期行为。
+- **修复**：宽松门放行 `cross-site`（Origin 门才是真正边界——它已把调用方限定为本 webview 或同端口回环）；严格门（/hook、/mcp、/health）不变。同步修正单元测试：tauri.localhost + cross-site 应通过，evil origin + cross-site 仍拒绝。
+- **验证方法**（可复用）：`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223` 启动宠物 → CDP `Runtime.evaluate` 钩 `window.fetch` 记录请求 → `Input.dispatchMouseEvent` 在 `#agent-bubble` 中心合成真实 DOM 点击 → 观察 fetch 日志与 host.log 的 `nav-from-pet`。
+
 ### 气泡点击呼起修复（2026-12-24）
 
 - **症状**：DSH 主窗在后台（或被关闭到托盘/隐藏）时，点击宠物头顶气泡没有任何反应——不跳会话、DSH 也不弹到前台。
