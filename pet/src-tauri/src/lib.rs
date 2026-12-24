@@ -2241,6 +2241,7 @@ pub fn activate_dsh_window(_app: &tauri::AppHandle) {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP, VK_MENU};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
             GetWindowTextW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
@@ -2248,18 +2249,30 @@ pub fn activate_dsh_window(_app: &tauri::AppHandle) {
         };
         use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
 
+        /// Both slots are filled by the enumeration: a visible GUI window wins, but a
+        /// hidden one (DSH window closed to the tray / hidden while backgrounded) is
+        /// kept as a fallback so a bubble click still pops it back up instead of
+        /// silently doing nothing.
+        struct DshWindowSearch {
+            visible: Option<HWND>,
+            hidden: Option<HWND>,
+        }
+
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let out = &mut *(lparam as *mut Option<HWND>);
-            if IsWindowVisible(hwnd) != 0 {
-                let len = GetWindowTextLengthW(hwnd);
-                if len > 0 {
-                    let mut buf = vec![0u16; (len + 1) as usize];
-                    let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                    if copied > 0 {
-                        let title = String::from_utf16_lossy(&buf[..copied as usize]);
-                        if title.ends_with("DeepSeek Harness") {
-                            *out = Some(hwnd);
+            let out = &mut *(lparam as *mut DshWindowSearch);
+            let len = GetWindowTextLengthW(hwnd);
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if copied > 0 {
+                    let title = String::from_utf16_lossy(&buf[..copied as usize]);
+                    if title.ends_with("DeepSeek Harness") {
+                        if IsWindowVisible(hwnd) != 0 {
+                            out.visible = Some(hwnd);
                             return 0; // stop enumerating
+                        }
+                        if out.hidden.is_none() {
+                            out.hidden = Some(hwnd);
                         }
                     }
                 }
@@ -2268,21 +2281,29 @@ pub fn activate_dsh_window(_app: &tauri::AppHandle) {
         }
 
         unsafe {
-            let mut found: Option<HWND> = None;
-            let _ = EnumWindows(Some(enum_cb), &mut found as *mut Option<HWND> as LPARAM);
-            let Some(target) = found else { return };
-            if target.is_null() {
+            let mut search = DshWindowSearch {
+                visible: None,
+                hidden: None,
+            };
+            let _ = EnumWindows(Some(enum_cb), &mut search as *mut DshWindowSearch as LPARAM);
+            let Some(target) = search.visible.or(search.hidden) else {
                 return;
-            }
+            };
             if IsIconic(target) != 0 {
                 ShowWindow(target, SW_RESTORE);
+            }
+            // A tray-closed / hidden window must be shown again before it can take the
+            // foreground — without this, a bubble click while the DSH window is hidden
+            // found no target and did nothing at all.
+            if IsWindowVisible(target) == 0 {
+                ShowWindow(target, SW_SHOW);
             }
             ShowWindow(target, SW_SHOW);
             BringWindowToTop(target);
             if SetForegroundWindow(target) != 0 && GetForegroundWindow() == target {
                 return;
             }
-            // Foreground lock fallback: share the current foreground thread's input queue
+            // Foreground lock fallback #1: share the current foreground thread's input queue
             // with ours, which makes the system treat us as an allowed activator.
             use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
             use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
@@ -2299,6 +2320,16 @@ pub fn activate_dsh_window(_app: &tauri::AppHandle) {
                     }
                 }
             }
+            if GetForegroundWindow() == target {
+                return;
+            }
+            // Foreground lock fallback #2 (covers a desktop whose foreground is unset,
+            // where AttachThreadInput has no thread to attach to): a short Alt tap grants
+            // the calling process the right to take the foreground for one activation.
+            keybd_event(VK_MENU as u8, 0, 0, 0);
+            let _ = SetForegroundWindow(target);
+            keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = BringWindowToTop(target);
             // Silence the otherwise-unused import warning on non-Windows builds.
             let _ = core::mem::size_of::<*const c_void>();
         }
