@@ -1,6 +1,6 @@
 {
   "name": "dsh-pet",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "Adorable transparent black cat desktop companion for Windows and macOS",
   "type": "module",

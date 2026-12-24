@@ -1,6 +1,6 @@
 [package]
 name = "dsh-pet"
-version = "3.0.0"
+version = "3.0.1"
 description = "Cross-platform desktop cat typing & mouse companion for Windows and macOS"
 authors = ["Kevin Hao"]
 edition = "2021"
